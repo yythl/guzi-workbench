@@ -1,0 +1,18 @@
+# 本地数据（绝不提交）
+data.db
+data.db-journal
+images/
+.imports/
+谷獭社_谷子归档.xlsx
+
+# Python
+__pycache__/
+*.pyc
+
+# 工具与临时目录
+.screenshots/
+.publish_tmp/
+.trae-html-share-packages/
+.trae/
+.vscode/
+*.log

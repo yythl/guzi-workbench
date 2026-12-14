@@ -1,0 +1,1641 @@
+"use strict";
+
+const state = {
+  page: 1,
+  pages: 1,
+  total: 0,
+  pageSize: 30,
+  items: [],
+  preview: null,
+  view: "list",
+  role: "",
+  selecting: false,
+  selected: new Set(),
+  suppressClick: false,
+  longPressTimer: null,
+  pressX: 0,
+  pressY: 0,
+};
+
+const STATUS_OPTIONS = ["囤货中", "部分已出", "已卖出"];
+const FILTER_LABELS = {
+  filterIp: "全部 IP",
+  filterCategory: "全部分类",
+  filterAttribute: "全部属性",
+  filterStatus: "全部状态",
+};
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[ch]));
+}
+
+function money(n) {
+  return "¥" + Number(n || 0).toFixed(2);
+}
+
+function statusClass(s) {
+  if (s === "囤货中") return "st-keep";
+  if (s === "部分已出") return "st-part";
+  if (s === "已卖出") return "st-sold";
+  return "";
+}
+
+function badge(s) {
+  if (!s) return '<span class="badge">未设置</span>';
+  return '<span class="badge ' + statusClass(s) + '">' + escapeHtml(s) + "</span>";
+}
+
+async function api(url, options = {}) {
+  const res = await fetch(url, options);
+  let data = null;
+  try { data = await res.json(); } catch (_) { data = null; }
+  if (!res.ok) throw new Error((data && data.error) || ("请求失败（" + res.status + "）"));
+  return data;
+}
+
+let toastTimer = null;
+function toast(message, type = "info") {
+  const el = $("#toast");
+  el.textContent = message;
+  el.className = "toast" + (type === "error" ? " error" : "");
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2800);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  bindTheme();
+  bindView();
+  bindSelection();
+  bindTabs();
+  bindFilters();
+  bindPager();
+  bindIpTree();
+  bindBackground();
+  bindNewItem();
+  bindDetailModal();
+  bindImport();
+  $("#exportBtn").addEventListener("click", () => {
+    window.location.href = "/api/export";
+  });
+  loadMeta();
+  loadItems();
+  loadBackgrounds();
+  loadNodeThemes();
+  loadThemeEffect();
+});
+
+/* ---------- 主题 ---------- */
+
+const THEMES = ["light", "dark", "yellow", "pink", "blue", "green", "purple", "brown"];
+
+let baseTheme = "yellow";
+let visualTheme = "";
+let themeEffect = false;
+let themeFadeTimer = null;
+
+function bindTheme() {
+  const saved = localStorage.getItem("guzi-theme");
+  applyTheme(THEMES.includes(saved) ? saved : "yellow", false);
+  $$(".topbar .theme-dot").forEach((btn) => {
+    btn.addEventListener("click", () => applyTheme(btn.dataset.theme, true, true));
+  });
+  syncServerTheme();
+}
+
+function applyTheme(theme, persist = true, animate = false) {
+  baseTheme = theme;
+  localStorage.setItem("guzi-theme", theme);
+  $$(".topbar .theme-dot").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.theme === theme);
+  });
+  switchThemeVisual(theme, animate);
+  if (persist) {
+    fetch("/api/theme", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ theme }),
+    }).catch(() => {});
+  }
+}
+
+function switchThemeVisual(theme, animate) {
+  if (theme === visualTheme) return;
+  const fade = $("#themeFade");
+  if (!animate || !themeEffect || !visualTheme) {
+    clearTimeout(themeFadeTimer);
+    fade.hidden = true;
+    document.documentElement.dataset.theme = theme;
+    visualTheme = theme;
+    return;
+  }
+  const oldColor = getComputedStyle(document.body).backgroundColor;
+  fade.style.transition = "none";
+  fade.style.background = "linear-gradient(to bottom right, transparent 46%, " + oldColor + " 58%)";
+  fade.style.backgroundRepeat = "no-repeat";
+  fade.style.backgroundSize = "300% 300%";
+  fade.style.backgroundPosition = "100% 100%";
+  fade.hidden = false;
+  void fade.offsetWidth;
+  document.documentElement.dataset.theme = theme;
+  visualTheme = theme;
+  fade.style.transition = "background-position 1.5s ease";
+  fade.style.backgroundPosition = "0% 0%";
+  clearTimeout(themeFadeTimer);
+  themeFadeTimer = setTimeout(() => { fade.hidden = true; }, 1600);
+}
+
+async function syncServerTheme() {
+  try {
+    const data = await api("/api/theme");
+    if (THEMES.includes(data.theme)) {
+      applyTheme(data.theme, false);
+      return;
+    }
+    const local = localStorage.getItem("guzi-theme");
+    if (THEMES.includes(local)) applyTheme(local);
+  } catch (_) {}
+}
+
+async function loadThemeEffect() {
+  try {
+    const data = await api("/api/theme_effect");
+    themeEffect = data.enabled !== false;
+  } catch (_) {}
+  $("#themeEffectToggle").checked = themeEffect;
+}
+
+/* ---------- 视图切换 ---------- */
+
+function bindView() {
+  state.view = localStorage.getItem("guzi-view") === "card" ? "card" : "list";
+  const colsSel = $("#cardCols");
+  const savedCols = localStorage.getItem("guzi-card-cols");
+  if (savedCols && colsSel.querySelector('option[value="' + savedCols + '"]')) {
+    colsSel.value = savedCols;
+  }
+  colsSel.addEventListener("change", () => {
+    saveCardCols(colsSel.value);
+    applyCardCols();
+  });
+  $$(".view-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (state.view === btn.dataset.view) return;
+      if (state.selecting) exitSelection();
+      state.view = btn.dataset.view;
+      localStorage.setItem("guzi-view", state.view);
+      applyView();
+      renderItems();
+    });
+  });
+  applyView();
+  syncServerCardCols();
+}
+
+function saveCardCols(cols) {
+  localStorage.setItem("guzi-card-cols", cols);
+  fetch("/api/card_cols", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cols }),
+  }).catch(() => {});
+}
+
+async function syncServerCardCols() {
+  try {
+    const data = await api("/api/card_cols");
+    const colsSel = $("#cardCols");
+    if (data.cols === null) {
+      saveCardCols(colsSel.value);
+      return;
+    }
+    if (data.cols !== colsSel.value) {
+      colsSel.value = data.cols;
+      applyCardCols();
+    }
+    localStorage.setItem("guzi-card-cols", colsSel.value);
+  } catch (_) {}
+}
+
+function applyView() {
+  $$(".view-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === state.view));
+  $("#listWrap").hidden = state.view !== "list";
+  $("#cardGrid").hidden = state.view !== "card";
+  $("#cardCols").hidden = state.view !== "card";
+  applyCardCols();
+}
+
+function applyCardCols() {
+  const n = Number($("#cardCols").value);
+  $("#cardGrid").style.gridTemplateColumns = n > 0 ? "repeat(" + n + ", minmax(0, 1fr))" : "";
+}
+
+/* ---------- 页签 ---------- */
+
+function bindTabs() {
+  $$(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+}
+
+function switchTab(name) {
+  if (name !== "library") exitSelection();
+  $$(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  $("#tab-library").hidden = name !== "library";
+  $("#tab-import").hidden = name !== "import";
+}
+
+/* ---------- 筛选与分页 ---------- */
+
+function bindFilters() {
+  let timer = null;
+  $("#searchInput").addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { state.page = 1; loadItems(); }, 300);
+  });
+  Object.keys(FILTER_LABELS).forEach((id) => {
+    $("#" + id).addEventListener("change", () => {
+      if (id === "filterIp") state.role = "";
+      state.page = 1;
+      loadItems();
+      if (id === "filterIp") renderIpTree();
+    });
+  });
+  $("#resetFilters").addEventListener("click", () => {
+    $("#searchInput").value = "";
+    Object.keys(FILTER_LABELS).forEach((id) => { $("#" + id).value = ""; });
+    state.role = "";
+    state.page = 1;
+    loadItems();
+    renderIpTree();
+  });
+}
+
+function bindPager() {
+  $("#prevPage").addEventListener("click", () => {
+    if (state.page <= 1) return;
+    state.page -= 1;
+    loadItems();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+  $("#nextPage").addEventListener("click", () => {
+    if (state.page >= state.pages) return;
+    state.page += 1;
+    loadItems();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+}
+
+/* ---------- 数据加载 ---------- */
+
+async function loadMeta() {
+  try {
+    const data = await api("/api/meta");
+    fillSelect("#filterIp", data.ip);
+    fillSelect("#filterCategory", data.category);
+    fillSelect("#filterAttribute", data.attribute);
+    fillSelect("#filterStatus", data.status);
+  } catch (e) {
+    console.error(e);
+  }
+  loadIpTree();
+}
+
+function fillSelect(sel, values) {
+  const el = $(sel);
+  const current = el.value;
+  const first = FILTER_LABELS[el.id] || "全部";
+  el.innerHTML = '<option value="">' + first + "</option>" +
+    values.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(v) + "</option>").join("");
+  // 从树上选中的柜子不在真实 IP 列表里，保留当前选项，避免下拉显示与实际筛选不一致
+  if (sel === "#filterIp" && current && !values.includes(current)) {
+    const opt = document.createElement("option");
+    opt.value = current;
+    opt.textContent = current;
+    el.appendChild(opt);
+  }
+  el.value = current;
+}
+
+/* ---------- IP 结构树 ---------- */
+
+let ipTree = [];
+const treeOpen = new Set();
+
+async function loadIpTree() {
+  try {
+    ipTree = await api("/api/ip_tree");
+    renderIpTree();
+  } catch (e) {
+    $("#ipTree").innerHTML = '<div class="tree-empty">结构树加载失败</div>';
+  }
+}
+
+function renderIpTree() {
+  const activeIp = $("#filterIp").value;
+  const activeRole = state.role;
+  const names = new Set(ipTree.map((n) => n.ip));
+  const byParent = new Map();
+  ipTree.forEach((n) => {
+    const p = n.parent && n.parent !== n.ip && names.has(n.parent) ? n.parent : "";
+    if (!byParent.has(p)) byParent.set(p, []);
+    byParent.get(p).push(n);
+  });
+
+  const rows = [];
+  const seen = new Set();
+  const walk = (parent) => {
+    (byParent.get(parent) || []).forEach((node) => {
+      if (seen.has(node.ip)) return;
+      seen.add(node.ip);
+      const children = byParent.get(node.ip) || [];
+      const roles = node.roles || [];
+      const open = treeOpen.has(node.ip);
+      const isActive = activeIp === node.ip;
+      rows.push('<div class="tree-node">');
+      rows.push(
+        '<div class="tree-row' + (isActive && !activeRole ? " active" : "") + '" data-ip="' +
+        escapeHtml(node.ip) + '" draggable="true" title="' + escapeHtml(node.ip) + '">' +
+        '<button type="button" class="tree-caret' + (open ? " open" : "") + '" data-toggle="1" aria-label="展开">▸</button>' +
+        '<span class="tree-name">' + escapeHtml(node.ip) + "</span>" +
+        '<span class="tree-count">' + node.count + "</span>" +
+        "</div>"
+      );
+      rows.push('<div class="tree-children"' + (open ? "" : " hidden") + ">");
+      walk(node.ip);
+      roles.forEach((role) => {
+        rows.push('<div class="tree-role' + (isActive && activeRole === role.name ? " active" : "") +
+          '" data-ip="' + escapeHtml(node.ip) + '" data-role="' + escapeHtml(role.name) + '">' +
+          '<span class="tree-role-name">' + escapeHtml(role.name) + "</span>" +
+          '<span class="tree-count">' + role.count + "</span></div>");
+      });
+      if (!roles.length && !children.length) rows.push('<div class="tree-note">暂无角色</div>');
+      rows.push("</div>");
+      rows.push("</div>");
+    });
+  };
+  walk("");
+  $("#ipTree").innerHTML = rows.join("");
+  $(".tree-root").classList.toggle("active", !activeIp);
+  $("#clearAllBtn").hidden = !!activeIp;
+  applyNodeBackground();
+  applyNodeTheme();
+}
+
+function bindIpTree() {
+  const tree = $(".sidebar");
+  $("#addIpBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    openCabinetDialog();
+  });
+  $("#clearAllBtn").addEventListener("click", openClearDialog);
+  $("#closeCabinet").addEventListener("click", closeCabinetDialog);
+  $("#cancelCabinet").addEventListener("click", closeCabinetDialog);
+  $("#confirmCabinet").addEventListener("click", createCabinet);
+  $("#cabinetMask").addEventListener("click", (e) => {
+    if (e.target === $("#cabinetMask")) closeCabinetDialog();
+  });
+  $("#cabinetName").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      createCabinet();
+    }
+  });
+  $("#closeClear").addEventListener("click", closeClearDialog);
+  $("#cancelClear").addEventListener("click", closeClearDialog);
+  $("#confirmClear").addEventListener("click", confirmClearAll);
+  $("#clearMask").addEventListener("click", (e) => {
+    if (e.target === $("#clearMask")) closeClearDialog();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("#cabinetMask").hidden) closeCabinetDialog();
+    if (!$("#clearMask").hidden) closeClearDialog();
+    if (!$("#bgMask").hidden) closeBgDialog();
+    if (!$("#newMask").hidden) closeNewDialog();
+  });
+
+  tree.addEventListener("click", (e) => {
+    const caret = e.target.closest("[data-toggle]");
+    if (caret) {
+      const ip = caret.closest(".tree-row").dataset.ip;
+      if (treeOpen.has(ip)) treeOpen.delete(ip);
+      else treeOpen.add(ip);
+      renderIpTree();
+      return;
+    }
+    const roleEl = e.target.closest(".tree-role");
+    if (roleEl) {
+      applyTreeFilter(roleEl.dataset.ip, roleEl.dataset.role);
+      return;
+    }
+    const row = e.target.closest(".tree-row");
+    if (row) {
+      treeOpen.add(row.dataset.ip);
+      applyTreeFilter(row.dataset.ip, "");
+      return;
+    }
+    if (e.target.closest(".tree-root")) applyTreeFilter("", "");
+  });
+
+  let dragIp = "";
+  tree.addEventListener("dragstart", (e) => {
+    const row = e.target.closest(".tree-row");
+    if (!row) return;
+    dragIp = row.dataset.ip;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", dragIp);
+    row.classList.add("dragging");
+  });
+  tree.addEventListener("dragend", () => {
+    dragIp = "";
+    $$(".tree-row.dragging, .drop-target").forEach((el) => el.classList.remove("dragging", "drop-target"));
+  });
+  const canDrop = (target) => dragIp && target !== dragIp && !isTreeDescendant(target, dragIp);
+  tree.addEventListener("dragover", (e) => {
+    const target = e.target.closest(".tree-row, .tree-root");
+    if (!target || !canDrop(target.dataset.ip)) return;
+    e.preventDefault();
+    target.classList.add("drop-target");
+  });
+  tree.addEventListener("dragleave", (e) => {
+    const target = e.target.closest(".tree-row, .tree-root");
+    if (target) target.classList.remove("drop-target");
+  });
+  tree.addEventListener("drop", (e) => {
+    const target = e.target.closest(".tree-row, .tree-root");
+    if (!target) return;
+    e.preventDefault();
+    target.classList.remove("drop-target");
+    const parent = target.dataset.ip || "";
+    if (!canDrop(parent)) return;
+    moveIpNode(dragIp, parent);
+  });
+}
+
+/* ---------- 页面背景 ---------- */
+
+const nodeBackgrounds = {};
+const BG_DEFAULTS = { scale: 100, rotate: 0, x: 0, y: 0, blur: 0, opacity: 0 };
+let bgIp = "";
+let bgEdit = null;
+let bgDrag = null;
+
+async function loadBackgrounds() {
+  try {
+    const data = await api("/api/backgrounds");
+    Object.keys(nodeBackgrounds).forEach((k) => delete nodeBackgrounds[k]);
+    Object.assign(nodeBackgrounds, data);
+  } catch (_) {}
+  applyNodeBackground();
+}
+
+function bgUrl(path) {
+  if (!path) return "";
+  return "/images/" + encodeURIComponent(path.split("/").pop());
+}
+
+function bgStyle(bg) {
+  return {
+    transform: "translate(" + bg.x + "%, " + bg.y + "%) scale(" + bg.scale / 100 + ") rotate(" + bg.rotate + "deg)",
+    filter: bg.blur > 0 ? "blur(" + bg.blur + "px)" : "",
+    opacity: String(Math.max(0, 1 - bg.opacity / 100)),
+  };
+}
+
+function applyNodeBackground() {
+  const bg = nodeBackgrounds[$("#filterIp").value];
+  const img = $("#pageBg");
+  if (!bg || !bg.image) {
+    img.hidden = true;
+    img.removeAttribute("src");
+    return;
+  }
+  const s = bgStyle(bg);
+  img.src = bgUrl(bg.image);
+  img.style.transform = s.transform;
+  img.style.filter = s.filter;
+  img.style.opacity = s.opacity;
+  img.hidden = false;
+}
+
+const nodeThemes = {};
+
+async function loadNodeThemes() {
+  try {
+    const data = await api("/api/ip_themes");
+    Object.keys(nodeThemes).forEach((k) => delete nodeThemes[k]);
+    Object.assign(nodeThemes, data);
+  } catch (_) {}
+  applyNodeTheme();
+}
+
+function applyNodeTheme() {
+  const ip = $("#filterIp").value;
+  switchThemeVisual(ip ? (nodeThemes[ip] || baseTheme) : baseTheme, true);
+}
+
+function syncBgPreviewAspect() {
+  const box = $("#bgPreviewBox");
+  box.style.aspectRatio = document.documentElement.clientWidth + " / " + window.innerHeight;
+}
+
+function openBgDialog() {
+  bgIp = $("#filterIp").value;
+  $("#bgNodeName").textContent = bgIp ? "当前页面：" + bgIp : "当前页面：全部藏品";
+  $("#bgThemeField").hidden = !bgIp;
+  refreshBgTheme();
+  syncBgPreviewAspect();
+  bgEdit = nodeBackgrounds[bgIp] ? Object.assign({}, BG_DEFAULTS, nodeBackgrounds[bgIp]) : null;
+  refreshBgEditor();
+  $("#bgMask").hidden = false;
+}
+
+function closeBgDialog() {
+  bgEdit = null;
+  $("#bgMask").hidden = true;
+}
+
+function refreshBgEditor() {
+  const img = $("#bgPreview");
+  const has = !!(bgEdit && bgEdit.image);
+  $("#bgPreviewTip").hidden = has;
+  $("#bgDragTip").hidden = !has;
+  $("#bgControls").hidden = !has;
+  $("#bgSave").disabled = !has;
+  $("#bgRemove").disabled = !has;
+  if (!has) {
+    img.hidden = true;
+    img.removeAttribute("src");
+    return;
+  }
+  img.src = bgUrl(bgEdit.image);
+  img.hidden = false;
+  $("#bgScale").value = bgEdit.scale;
+  $("#bgRotate").value = bgEdit.rotate;
+  $("#bgBlur").value = bgEdit.blur;
+  $("#bgOpacity").value = bgEdit.opacity;
+  refreshBgLabels();
+  applyBgPreview();
+}
+
+function refreshBgLabels() {
+  $("#bgScaleVal").textContent = bgEdit.scale + "%";
+  $("#bgRotateVal").textContent = bgEdit.rotate + "°";
+  $("#bgBlurVal").textContent = bgEdit.blur + "px";
+  $("#bgOpacityVal").textContent = bgEdit.opacity + "%";
+}
+
+function applyBgPreview() {
+  const img = $("#bgPreview");
+  if (!bgEdit || !bgEdit.image) return;
+  const s = bgStyle(bgEdit);
+  img.style.transform = s.transform;
+  img.style.filter = s.filter;
+  img.style.opacity = s.opacity;
+}
+
+function bindBgDrag() {
+  const box = $("#bgPreviewBox");
+  box.addEventListener("pointerdown", (e) => {
+    if (!bgEdit || !bgEdit.image) return;
+    bgDrag = { x: e.clientX, y: e.clientY, ox: bgEdit.x, oy: bgEdit.y, w: box.clientWidth, h: box.clientHeight };
+    box.setPointerCapture(e.pointerId);
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!bgDrag) return;
+    const dx = ((e.clientX - bgDrag.x) / bgDrag.w) * 100;
+    const dy = ((e.clientY - bgDrag.y) / bgDrag.h) * 100;
+    bgEdit.x = Math.max(-100, Math.min(100, Math.round((bgDrag.ox + dx) * 10) / 10));
+    bgEdit.y = Math.max(-100, Math.min(100, Math.round((bgDrag.oy + dy) * 10) / 10));
+    applyBgPreview();
+  });
+  const end = () => { bgDrag = null; };
+  box.addEventListener("pointerup", end);
+  box.addEventListener("pointercancel", end);
+}
+
+async function uploadBg(file) {
+  const form = new FormData();
+  form.append("ip", bgIp);
+  form.append("file", file);
+  try {
+    const res = await api("/api/node_bg", { method: "POST", body: form });
+    nodeBackgrounds[bgIp] = Object.assign({}, BG_DEFAULTS, res);
+    bgEdit = Object.assign({}, nodeBackgrounds[bgIp]);
+    applyNodeBackground();
+    refreshBgEditor();
+    toast("背景已上传，可调整后保存");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function saveBgConfig() {
+  if (!bgEdit || !bgEdit.image) return;
+  const btn = $("#bgSave");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/node_bg_config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({ ip: bgIp }, bgEdit)),
+    });
+    nodeBackgrounds[bgIp] = Object.assign({}, BG_DEFAULTS, res);
+    bgEdit = Object.assign({}, nodeBackgrounds[bgIp]);
+    applyNodeBackground();
+    toast("背景设置已保存");
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function removeBg() {
+  try {
+    await api("/api/node_bg?ip=" + encodeURIComponent(bgIp), { method: "DELETE" });
+    delete nodeBackgrounds[bgIp];
+    bgEdit = null;
+    applyNodeBackground();
+    refreshBgEditor();
+    toast("背景已移除");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+function bindBackground() {
+  $("#bgBtn").addEventListener("click", openBgDialog);
+  $("#bgChoose").addEventListener("click", () => $("#bgFile").click());
+  $("#bgFile").addEventListener("change", () => {
+    const file = $("#bgFile").files[0];
+    $("#bgFile").value = "";
+    if (file) uploadBg(file);
+  });
+  $("#bgRemove").addEventListener("click", removeBg);
+  $("#bgSave").addEventListener("click", saveBgConfig);
+  [["bgScale", "scale"], ["bgRotate", "rotate"], ["bgBlur", "blur"], ["bgOpacity", "opacity"]].forEach(([id, key]) => {
+    $("#" + id).addEventListener("input", () => {
+      if (!bgEdit) return;
+      bgEdit[key] = Number($("#" + id).value);
+      refreshBgLabels();
+      applyBgPreview();
+    });
+  });
+  bindBgDrag();
+  window.addEventListener("resize", () => {
+    if (!$("#bgMask").hidden) syncBgPreviewAspect();
+  });
+  $("#closeBg").addEventListener("click", closeBgDialog);
+  $("#bgCancel").addEventListener("click", closeBgDialog);
+  $("#bgMask").addEventListener("click", (e) => {
+    if (e.target === $("#bgMask")) closeBgDialog();
+  });
+  $$("#bgThemeGroup .theme-dot").forEach((btn) => {
+    btn.addEventListener("click", () => saveNodeTheme(btn.dataset.theme));
+  });
+  $("#bgThemeReset").addEventListener("click", () => saveNodeTheme(""));
+  $("#themeEffectToggle").addEventListener("change", () => {
+    themeEffect = $("#themeEffectToggle").checked;
+    if (!themeEffect) {
+      clearTimeout(themeFadeTimer);
+      $("#themeFade").hidden = true;
+    }
+    fetch("/api/theme_effect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: themeEffect }),
+    }).catch(() => {});
+  });
+}
+
+function refreshBgTheme() {
+  const current = bgIp ? (nodeThemes[bgIp] || "") : "";
+  $$("#bgThemeGroup .theme-dot").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.theme === current);
+  });
+  $("#bgThemeReset").disabled = !current;
+}
+
+async function saveNodeTheme(theme) {
+  try {
+    await api("/api/node_theme", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip: bgIp, theme }),
+    });
+    if (theme) nodeThemes[bgIp] = theme;
+    else delete nodeThemes[bgIp];
+    refreshBgTheme();
+    applyNodeTheme();
+    toast("主题已更新");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+/* ---------- 新建谷子 ---------- */
+
+let editedBlob = null;
+let editedUrl = "";
+let cropSourceUrl = "";
+let cropFresh = true;
+let cropTarget = "new";
+let detailOriginalFile = null;
+const cropState = { img: null, x: 0, y: 0, scale: 100, rotate: 0, drag: null };
+
+function openNewDialog() {
+  $("#newForm").reset();
+  $("#newQty").value = 1;
+  resetNewImages();
+  $("#newMask").hidden = false;
+  $("#newName").focus();
+}
+
+function resetNewImages() {
+  if (editedUrl) URL.revokeObjectURL(editedUrl);
+  editedBlob = null;
+  editedUrl = "";
+  [1, 2].forEach((k) => {
+    const img = $("#newImg" + k);
+    img.removeAttribute("src");
+    img.classList.add("empty");
+    img.closest("figure").classList.add("no-img");
+  });
+  $("#newEdit2").disabled = true;
+}
+
+function closeNewDialog() {
+  $("#newMask").hidden = true;
+}
+
+function selectOriginal() {
+  const file = $("#newFile1").files[0];
+  if (!file) return;
+  if (editedUrl) URL.revokeObjectURL(editedUrl);
+  editedBlob = null;
+  editedUrl = "";
+  const img = $("#newImg2");
+  img.removeAttribute("src");
+  img.classList.add("empty");
+  img.closest("figure").classList.add("no-img");
+  const src = $("#newImg1");
+  src.src = URL.createObjectURL(file);
+  src.classList.remove("empty");
+  src.closest("figure").classList.remove("no-img");
+  $("#newEdit2").disabled = false;
+  cropFresh = true;
+  openCropEditor(file);
+}
+
+function openCropEditor(file) {
+  if (!file) return toast("请先选择原图", "error");
+  if (cropSourceUrl) URL.revokeObjectURL(cropSourceUrl);
+  cropSourceUrl = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    cropState.img = img;
+    $("#cropMask").hidden = false;
+    if (cropFresh) {
+      cropFresh = false;
+      resetCrop();
+    } else {
+      renderCrop();
+    }
+  };
+  img.onerror = () => toast("原图加载失败", "error");
+  img.src = cropSourceUrl;
+}
+
+function resetCrop() {
+  cropState.x = 0;
+  cropState.y = 0;
+  cropState.scale = 100;
+  cropState.rotate = 0;
+  renderCrop();
+}
+
+function renderCrop() {
+  const img = cropState.img;
+  if (!img) return;
+  const box = $("#cropBox");
+  const size = box.clientWidth || 280;
+  const base = Math.max(size / img.naturalWidth, size / img.naturalHeight);
+  const el = $("#cropImg");
+  if (el.getAttribute("src") !== cropSourceUrl) el.src = cropSourceUrl;
+  el.style.width = img.naturalWidth * base + "px";
+  el.style.height = img.naturalHeight * base + "px";
+  el.style.transform = "translate(-50%, -50%) translate(" + cropState.x + "px, " + cropState.y + "px) rotate(" +
+    cropState.rotate + "deg) scale(" + cropState.scale / 100 + ")";
+  $("#cropScale").value = cropState.scale;
+  $("#cropRotate").value = cropState.rotate;
+  $("#cropScaleVal").textContent = cropState.scale + "%";
+  $("#cropRotateVal").textContent = cropState.rotate + "°";
+}
+
+function bindCropDrag() {
+  const box = $("#cropBox");
+  box.addEventListener("pointerdown", (e) => {
+    if (!cropState.img) return;
+    cropState.drag = { x: e.clientX, y: e.clientY, ox: cropState.x, oy: cropState.y };
+    box.setPointerCapture(e.pointerId);
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!cropState.drag) return;
+    const limit = box.clientWidth * 2;
+    cropState.x = Math.max(-limit, Math.min(limit, cropState.drag.ox + (e.clientX - cropState.drag.x)));
+    cropState.y = Math.max(-limit, Math.min(limit, cropState.drag.oy + (e.clientY - cropState.drag.y)));
+    renderCrop();
+  });
+  const end = () => { cropState.drag = null; };
+  box.addEventListener("pointerup", end);
+  box.addEventListener("pointercancel", end);
+}
+
+function confirmCrop() {
+  const img = cropState.img;
+  if (!img) return;
+  const box = $("#cropBox");
+  const size = 1000;
+  const bw = box.clientWidth || 280;
+  const k = size / bw;
+  const base = k * Math.max(bw / img.naturalWidth, bw / img.naturalHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.translate(size / 2 + cropState.x * k, size / 2 + cropState.y * k);
+  ctx.rotate((cropState.rotate * Math.PI) / 180);
+  ctx.scale(base * (cropState.scale / 100), base * (cropState.scale / 100));
+  ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+  canvas.toBlob((blob) => {
+    if (!blob) return toast("生成编辑图失败", "error");
+    if (cropTarget === "detail") {
+      const file = detailOriginalFile;
+      closeCropEditor();
+      if (file) uploadDetailCrop(file, blob);
+      return;
+    }
+    if (editedUrl) URL.revokeObjectURL(editedUrl);
+    editedBlob = blob;
+    editedUrl = URL.createObjectURL(blob);
+    const el = $("#newImg2");
+    el.src = editedUrl;
+    el.classList.remove("empty");
+    el.closest("figure").classList.remove("no-img");
+    $("#cropMask").hidden = true;
+  }, "image/png");
+}
+
+function closeCropEditor() {
+  $("#cropMask").hidden = true;
+  if (cropTarget === "detail") {
+    cropTarget = "new";
+    detailOriginalFile = null;
+  }
+}
+
+async function createItem() {
+  const name = $("#newName").value.trim();
+  const ip = $("#newIp").value.trim();
+  const qty = Number($("#newQty").value);
+  const file1 = $("#newFile1").files[0];
+  const file2 = editedBlob ? new File([editedBlob], "edited.png", { type: "image/png" }) : null;
+  if (!name) return toast("请填写谷子名称", "error");
+  if (!ip) return toast("请填写 IP", "error");
+  if (!(qty > 0)) return toast("数量必须大于 0", "error");
+  const form = new FormData();
+  form.append("name", name);
+  form.append("ip", ip);
+  form.append("qty", qty);
+  form.append("price", $("#newPrice").value);
+  form.append("status", $("#newStatus").value);
+  form.append("category", $("#newCategory").value.trim());
+  form.append("attribute", $("#newAttribute").value.trim());
+  form.append("role", $("#newRole").value.trim());
+  form.append("entry_date", $("#newDate").value);
+  form.append("note", $("#newNote").value.trim());
+  if (file1) form.append("image1", file1);
+  if (file2) form.append("image2", file2);
+  const btn = $("#saveNew");
+  btn.disabled = true;
+  try {
+    await api("/api/items", { method: "POST", body: form });
+    toast("已新建谷子");
+    closeNewDialog();
+    await loadMeta();
+    await loadItems();
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function bindNewItem() {
+  $("#newItemBtn").addEventListener("click", openNewDialog);
+  $("#newPick1").addEventListener("click", () => $("#newFile1").click());
+  $("#newFile1").addEventListener("change", selectOriginal);
+  $("#newEdit2").addEventListener("click", () => openCropEditor($("#newFile1").files[0]));
+  $("#saveNew").addEventListener("click", createItem);
+  $("#closeNew").addEventListener("click", closeNewDialog);
+  $("#cancelNew").addEventListener("click", closeNewDialog);
+  $("#newMask").addEventListener("click", (e) => {
+    if (e.target === $("#newMask")) closeNewDialog();
+  });
+  $("#cropScale").addEventListener("input", () => {
+    cropState.scale = Number($("#cropScale").value);
+    renderCrop();
+  });
+  $("#cropRotate").addEventListener("input", () => {
+    cropState.rotate = Number($("#cropRotate").value);
+    renderCrop();
+  });
+  $("#cropReset").addEventListener("click", resetCrop);
+  $("#cropRotate90").addEventListener("click", () => {
+    let r = cropState.rotate + 90;
+    if (r > 180) r -= 360;
+    cropState.rotate = r;
+    renderCrop();
+  });
+  $("#cropConfirm").addEventListener("click", confirmCrop);
+  $("#closeCrop").addEventListener("click", closeCropEditor);
+  $("#cropCancel").addEventListener("click", closeCropEditor);
+  $("#cropMask").addEventListener("click", (e) => {
+    if (e.target === $("#cropMask")) closeCropEditor();
+  });
+  bindCropDrag();
+}
+
+function isTreeDescendant(ip, ancestor) {
+  const parents = new Map(ipTree.map((n) => [n.ip, n.parent || ""]));
+  let cur = ip;
+  const seen = new Set();
+  while (cur && !seen.has(cur)) {
+    if (cur === ancestor) return true;
+    seen.add(cur);
+    cur = parents.get(cur) || "";
+  }
+  return false;
+}
+
+function applyTreeFilter(ip, role) {
+  switchTab("library");
+  const sel = $("#filterIp");
+  if (ip && !Array.from(sel.options).some((o) => o.value === ip)) {
+    const opt = document.createElement("option");
+    opt.value = ip;
+    opt.textContent = ip;
+    sel.appendChild(opt);
+  }
+  sel.value = ip;
+  state.role = role || "";
+  state.page = 1;
+  loadItems();
+  renderIpTree();
+}
+
+function openCabinetDialog() {
+  $("#cabinetName").value = "";
+  $("#cabinetMask").hidden = false;
+  $("#cabinetName").focus();
+}
+
+function closeCabinetDialog() {
+  $("#cabinetMask").hidden = true;
+}
+
+async function createCabinet() {
+  const ip = $("#cabinetName").value.trim();
+  if (!ip) {
+    toast("柜子名称不能为空", "error");
+    return;
+  }
+  const btn = $("#confirmCabinet");
+  btn.disabled = true;
+  try {
+    await api("/api/ip_nodes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip, parent: "" }),
+    });
+    closeCabinetDialog();
+    toast("已新建柜子「" + ip + "」");
+    await loadMeta();
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function moveIpNode(ip, parent) {
+  try {
+    await api("/api/ip_nodes/" + encodeURIComponent(ip), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parent }),
+    });
+    toast(parent ? "已把「" + ip + "」移入「" + parent + "」" : "已把「" + ip + "」移到顶层");
+    if (parent) treeOpen.add(parent);
+    await loadIpTree();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+function openClearDialog() {
+  $("#clearMask").hidden = false;
+  $("#confirmClear").focus();
+}
+
+function closeClearDialog() {
+  $("#clearMask").hidden = true;
+}
+
+async function confirmClearAll() {
+  const btn = $("#confirmClear");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/items", { method: "DELETE" });
+    toast("已删除 " + (res.deleted || 0) + " 条谷子记录");
+    closeClearDialog();
+    $("#searchInput").value = "";
+    Object.keys(FILTER_LABELS).forEach((id) => { $("#" + id).value = ""; });
+    state.role = "";
+    state.page = 1;
+    await loadMeta();
+    await loadItems();
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadItems() {
+  if (state.selecting) exitSelection();
+  if (state.view === "card") {
+    $("#cardGrid").innerHTML = '<div class="empty">加载中…</div>';
+  } else {
+    $("#itemBody").innerHTML = '<tr><td colspan="11" class="empty">加载中…</td></tr>';
+  }
+  const params = new URLSearchParams({ page: state.page, page_size: state.pageSize });
+  const q = $("#searchInput").value.trim();
+  if (q) params.set("q", q);
+  const map = { ip: "#filterIp", category: "#filterCategory", attribute: "#filterAttribute", status: "#filterStatus" };
+  Object.keys(map).forEach((key) => {
+    const v = $(map[key]).value;
+    if (v) params.set(key, v);
+  });
+  if (state.role) params.set("role", state.role);
+  try {
+    const data = await api("/api/items?" + params.toString());
+    if (data.page > data.pages && data.pages >= 1) {
+      state.page = data.pages;
+      return loadItems();
+    }
+    state.total = data.total;
+    state.pages = data.pages;
+    state.page = data.page;
+    state.items = data.items;
+    renderItems();
+  } catch (e) {
+    const msg = "加载失败：" + escapeHtml(e.message);
+    if (state.view === "card") $("#cardGrid").innerHTML = '<div class="empty">' + msg + "</div>";
+    else $("#itemBody").innerHTML = '<tr><td colspan="11" class="empty">' + msg + "</td></tr>";
+  }
+}
+
+function renderItems() {
+  if (state.view === "card") renderCards();
+  else renderTable();
+  $("#pageInfo").textContent = "第 " + state.page + " / " + state.pages + " 页 · 共 " + state.total + " 条";
+  $("#prevPage").disabled = state.page <= 1;
+  $("#nextPage").disabled = state.page >= state.pages;
+}
+
+function renderTable() {
+  const tbody = $("#itemBody");
+  if (!state.items.length) {
+    tbody.innerHTML = '<tr><td colspan="11" class="empty">没有找到匹配的藏品</td></tr>';
+  } else {
+    tbody.innerHTML = state.items.map((item) => {
+      const cover = item.cover || item.url2 || item.url1;
+      return '<tr data-id="' + item.id + '">' +
+        "<td>" + (cover
+          ? '<div class="thumb"><span class="pick-dot"></span><img src="' + cover + '" alt="" loading="lazy"></div>'
+          : '<div class="thumb"><span class="pick-dot"></span><span class="noimg">无图</span></div>') + "</td>" +
+        '<td class="name-cell" data-act="view">' + escapeHtml(item.name) + "</td>" +
+        "<td>" + (escapeHtml(item.ip) || "—") + "</td>" +
+        "<td>" + (escapeHtml(item.category) || "—") + "</td>" +
+        "<td>" + (escapeHtml(item.attribute) || "—") + "</td>" +
+        "<td>" + (escapeHtml(item.role) || "—") + "</td>" +
+        '<td class="num">' + item.qty + "</td>" +
+        '<td class="num price">' + money(item.price) + "</td>" +
+        "<td>" + badge(item.status) + "</td>" +
+        "<td>" + (escapeHtml(item.entry_date) || "—") + "</td>" +
+        '<td><div class="row-actions">' +
+          '<button class="btn ghost sm" data-act="view">查看</button>' +
+          '<button class="btn danger ghost sm" data-act="del">删除</button>' +
+        "</div></td>" +
+      "</tr>";
+    }).join("");
+  }
+}
+
+function renderCards() {
+  const grid = $("#cardGrid");
+  if (!state.items.length) {
+    grid.innerHTML = '<div class="empty">没有找到匹配的藏品</div>';
+    return;
+  }
+  grid.innerHTML = state.items.map((item) => {
+    const cover = item.cover || item.url2 || item.url1;
+    const meta = [item.ip, item.category, item.role].filter(Boolean).map(escapeHtml).join(" · ");
+    return '<article class="item-card" data-id="' + item.id + '">' +
+      '<div class="item-cover">' +
+        '<span class="pick-dot"></span>' +
+        (cover
+          ? '<img src="' + cover + '" alt="" loading="lazy">'
+          : '<span class="noimg">无图</span>') +
+      "</div>" +
+      '<div class="item-card-body">' +
+        '<h3 class="item-card-name">' + escapeHtml(item.name) + "</h3>" +
+        '<div class="item-card-meta">' + (meta || "—") + "</div>" +
+        '<div class="item-card-foot">' +
+          badge(item.status) +
+          '<span class="item-card-qty">× ' + item.qty + "</span>" +
+          '<span class="item-card-price">' + money(item.price) + "</span>" +
+        "</div>" +
+      "</div>" +
+    "</article>";
+  }).join("");
+}
+
+$("#itemBody").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (!tr) return;
+  if (state.suppressClick) { state.suppressClick = false; return; }
+  if (state.selecting) { toggleSelected(Number(tr.dataset.id)); return; }
+  const item = state.items.find((x) => x.id === Number(tr.dataset.id));
+  if (!item) return;
+  const act = e.target.closest("[data-act]");
+  if (act && act.dataset.act === "del") { deleteItem(item); return; }
+  if (act && act.dataset.act === "view") openDetail(item);
+});
+
+$("#cardGrid").addEventListener("click", (e) => {
+  const card = e.target.closest(".item-card[data-id]");
+  if (!card) return;
+  if (state.suppressClick) { state.suppressClick = false; return; }
+  if (state.selecting) { toggleSelected(Number(card.dataset.id)); return; }
+  const item = state.items.find((x) => x.id === Number(card.dataset.id));
+  if (item) openDetail(item);
+});
+
+/* ---------- 长按多选 ---------- */
+
+function bindSelection() {
+  $("#batchCancel").addEventListener("click", exitSelection);
+  $("#batchDelete").addEventListener("click", deleteSelected);
+  $("#batchAll").addEventListener("click", () => {
+    if (state.selected.size === state.items.length) state.selected.clear();
+    else state.items.forEach((item) => state.selected.add(item.id));
+    syncSelectionUI();
+  });
+
+  ["#itemBody", "#cardGrid"].forEach((sel) => {
+    $(sel).addEventListener("pointerdown", onPressStart);
+    $(sel).addEventListener("contextmenu", (e) => {
+      if (state.selecting) e.preventDefault();
+    });
+  });
+
+  document.addEventListener("pointermove", (e) => {
+    if (!state.longPressTimer) return;
+    if (Math.abs(e.clientX - state.pressX) > 8 || Math.abs(e.clientY - state.pressY) > 8) clearLongPress();
+  });
+  document.addEventListener("pointerup", clearLongPress);
+  document.addEventListener("pointercancel", clearLongPress);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.selecting) exitSelection();
+  });
+}
+
+function clearLongPress() {
+  clearTimeout(state.longPressTimer);
+  state.longPressTimer = null;
+}
+
+function onPressStart(e) {
+  if (e.button !== 0 || state.selecting) return;
+  const el = e.target.closest("#itemBody tr[data-id], #cardGrid .item-card[data-id]");
+  if (!el) return;
+  state.pressX = e.clientX;
+  state.pressY = e.clientY;
+  clearLongPress();
+  const id = Number(el.dataset.id);
+  state.longPressTimer = setTimeout(() => {
+    state.longPressTimer = null;
+    state.suppressClick = true;
+    setTimeout(() => { state.suppressClick = false; }, 600);
+    enterSelection(id);
+  }, 480);
+}
+
+function enterSelection(id) {
+  state.selecting = true;
+  state.selected = new Set([id]);
+  $("#tab-library").classList.add("selecting");
+  $("#batchBar").hidden = false;
+  if (window.getSelection) window.getSelection().removeAllRanges();
+  if (navigator.vibrate) navigator.vibrate(12);
+  syncSelectionUI();
+}
+
+function exitSelection() {
+  clearLongPress();
+  state.selecting = false;
+  state.selected.clear();
+  $("#tab-library").classList.remove("selecting");
+  $("#batchBar").hidden = true;
+  $$("#itemBody tr.picked, #cardGrid .picked").forEach((el) => el.classList.remove("picked"));
+}
+
+function syncSelectionUI() {
+  const count = state.selected.size;
+  $$("#itemBody tr[data-id], #cardGrid .item-card[data-id]").forEach((el) => {
+    el.classList.toggle("picked", state.selected.has(Number(el.dataset.id)));
+  });
+  $("#batchCount").textContent = "已选 " + count + " 项";
+  $("#batchDelete").disabled = count === 0;
+  $("#batchAll").textContent = count > 0 && count === state.items.length ? "取消全选" : "全选本页";
+}
+
+function toggleSelected(id) {
+  if (state.selected.has(id)) state.selected.delete(id);
+  else state.selected.add(id);
+  syncSelectionUI();
+}
+
+async function deleteSelected() {
+  const ids = Array.from(state.selected);
+  if (!ids.length) return;
+  if (!confirm("确定删除选中的 " + ids.length + " 条藏品吗？\n删除后不可恢复。")) return;
+  const btn = $("#batchDelete");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/items/batch_delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    toast("已删除 " + (res.deleted || ids.length) + " 条藏品");
+    exitSelection();
+    await Promise.all([loadItems(), loadMeta()]);
+  } catch (e) {
+    toast(e.message, "error");
+    btn.disabled = false;
+  }
+}
+
+/* ---------- 详情与编辑 ---------- */
+
+let currentItem = null;
+
+function bindDetailModal() {
+  $("#closeDetail").addEventListener("click", closeDetail);
+  $("#cancelEdit").addEventListener("click", closeDetail);
+  $("#detailMask").addEventListener("click", (e) => {
+    if (e.target === $("#detailMask")) closeDetail();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("#cropMask").hidden) {
+      closeCropEditor();
+      return;
+    }
+    if (!$("#detailMask").hidden) closeDetail();
+  });
+  $("#saveBtn").addEventListener("click", saveItem);
+  $("#editForm").addEventListener("submit", (e) => e.preventDefault());
+  $("#deleteBtn").addEventListener("click", () => { if (currentItem) deleteItem(currentItem); });
+  $("#detailImg1").addEventListener("click", () => {
+    if (currentItem && currentItem.url1) window.open(currentItem.url1, "_blank");
+  });
+  $("#detailImg2").addEventListener("click", () => {
+    if (currentItem && currentItem.url2) window.open(currentItem.url2, "_blank");
+  });
+  $("#replaceImg1").addEventListener("click", () => $("#imgFile1").click());
+  $("#imgFile1").addEventListener("change", (e) => selectDetailOriginal(e.target));
+}
+
+function selectDetailOriginal(input) {
+  const file = input.files && input.files[0];
+  input.value = "";
+  if (!file || !currentItem) return;
+  detailOriginalFile = file;
+  cropTarget = "detail";
+  cropFresh = true;
+  openCropEditor(file);
+}
+
+async function uploadDetailCrop(file, blob) {
+  const item = currentItem;
+  if (!item) return;
+  const fd = new FormData();
+  fd.append("image1", file);
+  fd.append("image2", new File([blob], "edited.png", { type: "image/png" }));
+  toast("图片上传中…");
+  try {
+    const data = await api("/api/items/" + item.id + "/images", { method: "POST", body: fd });
+    const inList = state.items.find((x) => x.id === item.id);
+    if (inList) Object.assign(inList, data);
+    if (currentItem && currentItem.id === item.id) {
+      Object.assign(currentItem, data);
+      setImage($("#detailImg1"), data.url1);
+      setImage($("#detailImg2"), data.url2);
+    }
+    renderItems();
+    toast("图片已更新");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+function openDetail(item) {
+  currentItem = item;
+  $("#detailTitle").textContent = item.name;
+  setImage($("#detailImg1"), item.url1);
+  setImage($("#detailImg2"), item.url2);
+  $("#fName").value = item.name;
+  $("#fQty").value = item.qty;
+  $("#fPrice").value = item.price;
+  $("#fDate").value = item.entry_date || "";
+  $("#fIp").value = item.ip;
+  $("#fCategory").value = item.category;
+  $("#fAttribute").value = item.attribute;
+  $("#fRole").value = item.role;
+  $("#fNote").value = item.note;
+  fillStatusSelect(item.status);
+  $("#detailMask").hidden = false;
+  document.body.style.overflow = "hidden";
+}
+
+function setImage(img, url) {
+  const fig = img.closest("figure");
+  if (url) {
+    img.src = url;
+    img.classList.remove("empty");
+    fig.classList.remove("no-img");
+  } else {
+    img.removeAttribute("src");
+    img.classList.add("empty");
+    fig.classList.add("no-img");
+  }
+}
+
+function fillStatusSelect(status) {
+  const options = [""].concat(STATUS_OPTIONS);
+  if (status && options.indexOf(status) === -1) options.push(status);
+  $("#fStatus").innerHTML = options.map((v) =>
+    '<option value="' + escapeHtml(v) + '">' + (v ? escapeHtml(v) : "未设置") + "</option>").join("");
+  $("#fStatus").value = status || "";
+}
+
+function closeDetail() {
+  $("#detailMask").hidden = true;
+  document.body.style.overflow = "";
+  currentItem = null;
+}
+
+async function saveItem() {
+  if (!currentItem) return;
+  const payload = {
+    name: $("#fName").value.trim(),
+    qty: Number($("#fQty").value || 0),
+    price: Number($("#fPrice").value || 0),
+    status: $("#fStatus").value,
+    ip: $("#fIp").value.trim(),
+    category: $("#fCategory").value.trim(),
+    attribute: $("#fAttribute").value.trim(),
+    role: $("#fRole").value.trim(),
+    entry_date: $("#fDate").value,
+    note: $("#fNote").value.trim(),
+  };
+  if (!payload.name) { toast("谷子名称不能为空", "error"); return; }
+  const btn = $("#saveBtn");
+  btn.disabled = true;
+  try {
+    await api("/api/items/" + currentItem.id, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    toast("已保存修改");
+    closeDetail();
+    await Promise.all([loadItems(), loadMeta()]);
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function deleteItem(item) {
+  if (!confirm('确定删除「' + item.name + '」吗？\n删除后不可恢复。')) return;
+  try {
+    await api("/api/items/" + item.id, { method: "DELETE" });
+    toast("已删除");
+    closeDetail();
+    await Promise.all([loadItems(), loadMeta()]);
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+/* ---------- 导入 ---------- */
+
+function bindImport() {
+  const dz = $("#dropzone");
+  const input = $("#fileInput");
+  dz.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => {
+    if (input.files[0]) handleFile(input.files[0]);
+    input.value = "";
+  });
+  ["dragenter", "dragover"].forEach((ev) => {
+    dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("drag"); });
+  });
+  ["dragleave", "drop"].forEach((ev) => {
+    dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("drag"); });
+  });
+  dz.addEventListener("drop", (e) => {
+    const f = e.dataTransfer.files[0];
+    if (f) handleFile(f);
+  });
+}
+
+function setImportStatus(message, isError = false) {
+  const el = $("#importStatus");
+  if (!message) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  el.className = "import-status" + (isError ? " error" : "");
+  el.textContent = message;
+}
+
+async function handleFile(file) {
+  if (!/\.(zip|xlsx|xlsm)$/i.test(file.name)) {
+    toast("仅支持 .zip 压缩包或 .xlsx 表格", "error");
+    return;
+  }
+  setImportStatus('正在解析「' + file.name + '」并抽取图片，请稍候…');
+  $("#previewWrap").hidden = true;
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const data = await api("/api/import/preview", { method: "POST", body: fd });
+    state.preview = data;
+    renderPreview(data);
+    setImportStatus("");
+  } catch (e) {
+    setImportStatus(e.message, true);
+  }
+}
+
+function renderPreview(data) {
+  const wrap = $("#previewWrap");
+  const summary = data.summary;
+  const rows = data.rows.map((row) => {
+    const thumbs = [];
+    if (row.url1) thumbs.push('<div class="thumb"><img src="' + row.url1 + '" alt="" loading="lazy"></div>');
+    if (row.url2) thumbs.push('<div class="thumb"><img src="' + row.url2 + '" alt="" loading="lazy"></div>');
+    if (!thumbs.length) thumbs.push('<div class="thumb"><span class="noimg">无图</span></div>');
+    return '<tr class="' + (row.dup ? "dup" : "") + '">' +
+      '<td><input type="checkbox" data-id="' + row.id + '"' + (row.dup ? "" : " checked") + "></td>" +
+      "<td>" + row.row_no + "</td>" +
+      '<td><div class="preview-thumbs">' + thumbs.join("") + "</div></td>" +
+      "<td>" + escapeHtml(row.name) + "</td>" +
+      "<td>" + (escapeHtml(row.ip) || "—") + "</td>" +
+      "<td>" + (escapeHtml(row.category) || "—") + "</td>" +
+      "<td>" + (escapeHtml(row.attribute) || "—") + "</td>" +
+      "<td>" + (escapeHtml(row.role) || "—") + "</td>" +
+      '<td class="num">' + row.qty + "</td>" +
+      '<td class="num">' + money(row.price) + "</td>" +
+      "<td>" + (escapeHtml(row.entry_date) || "—") + "</td>" +
+      "<td>" + (row.dup ? '<span class="dup-tag">重复</span>' : '<span class="new-tag">新增</span>') + "</td>" +
+    "</tr>";
+  }).join("");
+
+  wrap.innerHTML =
+    '<div class="card preview-card">' +
+      '<div class="preview-head">' +
+        "<div>" +
+          "<h2>导入预览</h2>" +
+          '<p class="muted">文件：' + escapeHtml(data.filename) + " · 共 " + summary.total + " 行，其中重复 " +
+            summary.duplicates + " 行" + (summary.no_image ? "，无图 " + summary.no_image + " 行" : "") + "</p>" +
+        "</div>" +
+        '<div class="preview-actions">' +
+          '<button class="btn ghost sm" data-sel="all">全选</button>' +
+          '<button class="btn ghost sm" data-sel="nondup">仅选非重复</button>' +
+          '<button class="btn ghost sm" data-sel="invert">反选</button>' +
+          '<button class="btn ghost sm" id="cancelImport">取消</button>' +
+          '<button class="btn primary sm" id="commitBtn">追加所选</button>' +
+        "</div>" +
+      "</div>" +
+      (summary.duplicates
+        ? '<div class="dup-banner">检测到 ' + summary.duplicates + ' 行与现有藏品同名（黄色行），默认未勾选；如需仍然追加，请手动勾选。</div>'
+        : "") +
+      '<div class="table-card">' +
+        '<div class="table-scroll">' +
+        '<table class="preview-table">' +
+          "<thead><tr><th></th><th>行号</th><th>图片</th><th>谷子名称</th><th>IP</th><th>分类</th><th>属性</th><th>角色</th>" +
+          '<th class="num">数量</th><th class="num">价格</th><th>入库日期</th><th>判定</th></tr></thead>' +
+          '<tbody id="previewBody">' + rows + "</tbody>" +
+        "</table>" +
+        "</div>" +
+      "</div>" +
+      '<div class="preview-foot"><span id="selCount"></span><span>追加不会覆盖现有数据</span></div>' +
+    "</div>";
+
+  wrap.hidden = false;
+  bindPreviewEvents();
+  updateSelCount();
+  wrap.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function bindPreviewEvents() {
+  const wrap = $("#previewWrap");
+  wrap.onchange = (e) => {
+    if (e.target.matches('input[type="checkbox"][data-id]')) updateSelCount();
+  };
+  wrap.onclick = (e) => {
+    const sel = e.target.closest("[data-sel]");
+    if (sel) {
+      const boxes = $$("#previewBody input[type=checkbox]");
+      if (sel.dataset.sel === "all") boxes.forEach((cb) => { cb.checked = true; });
+      if (sel.dataset.sel === "invert") boxes.forEach((cb) => { cb.checked = !cb.checked; });
+      if (sel.dataset.sel === "nondup") {
+        boxes.forEach((cb) => { cb.checked = !cb.closest("tr").classList.contains("dup"); });
+      }
+      updateSelCount();
+      return;
+    }
+    if (e.target.id === "commitBtn") commitImport();
+    if (e.target.id === "cancelImport") cancelPreview();
+  };
+}
+
+function selectedIds() {
+  return $$("#previewBody input[type=checkbox]:checked").map((cb) => Number(cb.dataset.id));
+}
+
+function updateSelCount() {
+  const n = selectedIds().length;
+  const el = $("#selCount");
+  if (el) el.textContent = "已选择 " + n + " 行";
+  const btn = $("#commitBtn");
+  if (btn) btn.disabled = n === 0;
+}
+
+async function commitImport() {
+  if (!state.preview) return;
+  const ids = selectedIds();
+  if (!ids.length) { toast("请至少选择一行", "error"); return; }
+  const btn = $("#commitBtn");
+  btn.disabled = true;
+  try {
+    const data = await api("/api/import/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: state.preview.token, row_ids: ids }),
+    });
+    toast("已追加 " + data.inserted + " 条藏品");
+    state.preview = null;
+    $("#previewWrap").hidden = true;
+    $("#previewWrap").innerHTML = "";
+    await Promise.all([loadItems(), loadMeta()]);
+    switchTab("library");
+  } catch (e) {
+    toast(e.message, "error");
+    btn.disabled = false;
+  }
+}
+
+function cancelPreview() {
+  state.preview = null;
+  $("#previewWrap").hidden = true;
+  $("#previewWrap").innerHTML = "";
+  setImportStatus("");
+}

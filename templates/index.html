@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>夜雨谷子管理工作台</title>
+<script>
+  (function () {
+    var t = localStorage.getItem("guzi-theme") || "yellow";
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<img id="pageBg" class="page-bg" alt="" hidden>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-text">
+      <h1>夜雨谷子管理工作台</h1>
+      <span>谷子档案馆</span>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <div class="theme-switch" role="group" aria-label="界面主题">
+      <button class="theme-dot" data-theme="light" title="白色" aria-label="白色主题"></button>
+      <button class="theme-dot" data-theme="dark" title="黑色" aria-label="黑色主题"></button>
+      <button class="theme-dot" data-theme="yellow" title="浅黄" aria-label="浅黄主题"></button>
+      <button class="theme-dot" data-theme="pink" title="浅粉" aria-label="浅粉主题"></button>
+      <button class="theme-dot" data-theme="blue" title="浅蓝" aria-label="浅蓝主题"></button>
+      <button class="theme-dot" data-theme="green" title="浅绿" aria-label="浅绿主题"></button>
+      <button class="theme-dot" data-theme="purple" title="浅紫" aria-label="浅紫主题"></button>
+      <button class="theme-dot" data-theme="brown" title="浅棕" aria-label="浅棕主题"></button>
+    </div>
+    <button class="tab topbar-tab" data-tab="import">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v14"/><path d="m6 12 6 6 6-6"/></svg>
+      <span>导入</span>
+    </button>
+    <button class="topbar-tab" id="exportBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V6"/><path d="m6 12 6-6 6 6"/></svg>
+      <span>导出</span>
+    </button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar">
+    <div class="tree-root active" data-ip="" title="显示全部藏品；把 IP 拖到这里可移回顶层">
+      <span class="tree-root-name">全部藏品</span>
+      <button class="tree-add" id="addIpBtn" type="button" title="新建柜子" aria-label="新建柜子">＋</button>
+    </div>
+    <div class="ip-tree" id="ipTree">
+      <div class="tree-empty">加载中…</div>
+    </div>
+  </aside>
+
+  <main class="content">
+    <section id="tab-library" class="panel">
+      <div class="page-head split">
+        <div>
+          <h1>藏品库</h1>
+        </div>
+        <div class="page-head-tools">
+          <button class="btn primary sm" id="newItemBtn" type="button">新建谷子</button>
+          <select id="cardCols" class="cols-select" title="每行列数" aria-label="卡片每行列数" hidden>
+            <option value="">自动</option>
+            <option value="2">2 列</option>
+            <option value="3">3 列</option>
+            <option value="4">4 列</option>
+            <option value="5">5 列</option>
+            <option value="6">6 列</option>
+            <option value="7">7 列</option>
+            <option value="8">8 列</option>
+          </select>
+          <div class="view-switch" role="group" aria-label="视图模式">
+            <button class="view-btn active" data-view="list" title="列表模式" aria-label="列表模式">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></svg>
+            </button>
+            <button class="view-btn" data-view="card" title="卡片模式" aria-label="卡片模式">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>
+            </button>
+          </div>
+          <button class="btn ghost sm" id="bgBtn" type="button" title="设置当前页面背景">背景</button>
+          <button class="btn danger sm" id="clearAllBtn" type="button" title="删除所有谷子" hidden>删除所有谷子</button>
+        </div>
+      </div>
+
+      <div class="filters card">
+        <input type="search" id="searchInput" placeholder="搜索名称、角色、IP、分类、备注…">
+        <select id="filterIp"><option value="">全部 IP</option></select>
+        <select id="filterCategory"><option value="">全部分类</option></select>
+        <select id="filterAttribute"><option value="">全部属性</option></select>
+        <select id="filterStatus"><option value="">全部状态</option></select>
+        <button class="btn ghost sm" id="resetFilters">重置</button>
+      </div>
+
+      <div class="card table-card" id="listWrap">
+        <div class="table-scroll">
+        <table class="item-table">
+          <thead>
+            <tr>
+              <th>封面</th>
+              <th>谷子名称</th>
+              <th>IP</th>
+              <th>分类</th>
+              <th>属性</th>
+              <th>角色</th>
+              <th class="num">数量</th>
+              <th class="num">价格</th>
+              <th>状态</th>
+              <th>入库日期</th>
+              <th class="ops-col">操作</th>
+            </tr>
+          </thead>
+          <tbody id="itemBody"></tbody>
+        </table>
+        </div>
+      </div>
+
+      <div class="card-grid" id="cardGrid" hidden></div>
+
+      <div class="card pager-card">
+        <div class="pager">
+          <span id="pageInfo"></span>
+          <div class="pager-btns">
+            <button class="btn ghost sm" id="prevPage">上一页</button>
+            <button class="btn ghost sm" id="nextPage">下一页</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-import" class="panel" hidden>
+      <div class="page-head">
+        <h1>导入追加</h1>
+        <p>上传压缩包或 Excel，追加谷子记录；图片可在导入后补充</p>
+      </div>
+
+      <div class="card import-intro">
+        <h2>上传压缩包追加数据</h2>
+        <p>上传包含 Excel 的 .zip 压缩包，先导入谷子信息；图片无需填写，导入后可在藏品详情中上传原图并裁切生成编辑图。</p>
+        <div class="template-row">
+          <a class="btn ghost sm" href="https://1827726571.share.123pan.cn/123pan/ekyKjv-HOUwA?pwd=yyth#" target="_blank" rel="noopener">下载导入模板</a>
+          <span class="template-tip">网盘提取码：yyth</span>
+        </div>
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" accept=".zip,.xlsx,.xlsm" hidden>
+          <div class="drop-title">点击选择或拖拽文件到这里</div>
+          <div class="drop-sub">支持 .zip（内含 Excel）或 .xlsx 表格，单文件上限 300MB</div>
+        </div>
+        <div id="importStatus" class="import-status" hidden></div>
+      </div>
+      <div id="previewWrap" hidden></div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-mask" id="detailMask" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <h2 id="detailTitle">藏品详情</h2>
+      <button class="icon-btn" id="closeDetail" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="detail-images">
+        <figure>
+          <img id="detailImg1" alt="原图">
+          <figcaption>原图 <button class="img-replace" type="button" id="replaceImg1">更换</button></figcaption>
+          <input type="file" id="imgFile1" accept="image/*" hidden>
+        </figure>
+        <figure>
+          <img id="detailImg2" alt="编辑图">
+          <figcaption>编辑图</figcaption>
+        </figure>
+      </div>
+      <form id="editForm" class="edit-form" autocomplete="off">
+        <div class="field span2">
+          <label for="fName">谷子名称</label>
+          <input id="fName" required>
+        </div>
+        <div class="field">
+          <label for="fQty">数量</label>
+          <input id="fQty" type="number" min="0" step="1">
+        </div>
+        <div class="field">
+          <label for="fPrice">价格</label>
+          <input id="fPrice" type="number" min="0" step="0.01">
+        </div>
+        <div class="field">
+          <label for="fStatus">状态</label>
+          <select id="fStatus"></select>
+        </div>
+        <div class="field">
+          <label for="fIp">IP</label>
+          <input id="fIp">
+        </div>
+        <div class="field">
+          <label for="fCategory">分类</label>
+          <input id="fCategory">
+        </div>
+        <div class="field">
+          <label for="fAttribute">属性</label>
+          <input id="fAttribute">
+        </div>
+        <div class="field">
+          <label for="fRole">角色</label>
+          <input id="fRole" placeholder="多个角色用「、」分隔">
+        </div>
+        <div class="field">
+          <label for="fDate">入库日期</label>
+          <input id="fDate" type="date">
+        </div>
+        <div class="field span2">
+          <label for="fNote">备注</label>
+          <textarea id="fNote" rows="2"></textarea>
+        </div>
+      </form>
+    </div>
+    <div class="modal-foot">
+      <button class="btn danger ghost" id="deleteBtn">删除</button>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="cancelEdit">取消</button>
+      <button class="btn primary" id="saveBtn">保存修改</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="cabinetMask" hidden>
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <h2>新建柜子</h2>
+      <button class="icon-btn" id="closeCabinet" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label for="cabinetName">柜子名称</label>
+        <input id="cabinetName" placeholder="例如：Fate 系列">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn ghost" id="cancelCabinet">取消</button>
+      <button class="btn primary" id="confirmCabinet">创建</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="newMask" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <h2>新建谷子</h2>
+      <button class="icon-btn" id="closeNew" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="detail-images">
+        <figure class="no-img">
+          <img id="newImg1" class="empty" alt="原图">
+          <figcaption>原图 <button class="img-replace" type="button" id="newPick1">选择</button></figcaption>
+          <input type="file" id="newFile1" accept="image/*" hidden>
+        </figure>
+        <figure class="no-img">
+          <img id="newImg2" class="empty" alt="编辑图">
+          <figcaption>编辑图 <button class="img-replace" type="button" id="newEdit2" disabled>编辑</button></figcaption>
+        </figure>
+      </div>
+      <form id="newForm" class="edit-form" autocomplete="off">
+        <div class="field span2">
+          <label for="newName">谷子名称 *</label>
+          <input id="newName" required>
+        </div>
+        <div class="field">
+          <label for="newIp">IP *</label>
+          <input id="newIp" placeholder="多个 IP 用「、」分隔" required>
+        </div>
+        <div class="field">
+          <label for="newQty">数量 *</label>
+          <input id="newQty" type="number" min="1" step="1" value="1" required>
+        </div>
+        <div class="field">
+          <label for="newPrice">价格</label>
+          <input id="newPrice" type="number" min="0" step="0.01">
+        </div>
+        <div class="field">
+          <label for="newStatus">状态</label>
+          <select id="newStatus">
+            <option value="">未设置</option>
+            <option value="囤货中">囤货中</option>
+            <option value="部分已出">部分已出</option>
+            <option value="已卖出">已卖出</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="newCategory">分类</label>
+          <input id="newCategory">
+        </div>
+        <div class="field">
+          <label for="newAttribute">属性</label>
+          <input id="newAttribute">
+        </div>
+        <div class="field">
+          <label for="newRole">角色</label>
+          <input id="newRole" placeholder="多个角色用「、」分隔">
+        </div>
+        <div class="field">
+          <label for="newDate">入库日期</label>
+          <input id="newDate" type="date">
+        </div>
+        <div class="field span2">
+          <label for="newNote">备注</label>
+          <textarea id="newNote" rows="2"></textarea>
+        </div>
+      </form>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn ghost" id="cancelNew">取消</button>
+      <button class="btn primary" id="saveNew">创建</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="bgMask" hidden>
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <h2>页面设置</h2>
+      <button class="icon-btn" id="closeBg" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p id="bgNodeName"></p>
+      <div class="field" id="bgThemeField" hidden>
+        <label>页面主题</label>
+        <div class="bg-theme-row">
+          <div class="theme-switch" id="bgThemeGroup" role="group" aria-label="页面主题">
+            <button class="theme-dot" type="button" data-theme="light" title="白色"></button>
+            <button class="theme-dot" type="button" data-theme="dark" title="黑色"></button>
+            <button class="theme-dot" type="button" data-theme="yellow" title="浅黄"></button>
+            <button class="theme-dot" type="button" data-theme="pink" title="浅粉"></button>
+            <button class="theme-dot" type="button" data-theme="blue" title="浅蓝"></button>
+            <button class="theme-dot" type="button" data-theme="green" title="浅绿"></button>
+            <button class="theme-dot" type="button" data-theme="purple" title="浅紫"></button>
+            <button class="theme-dot" type="button" data-theme="brown" title="浅棕"></button>
+          </div>
+          <button class="icon-btn bg-theme-reset" id="bgThemeReset" type="button" title="跟随全局" aria-label="跟随全局">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="field">
+        <label class="switch-row" for="themeEffectToggle">
+          <span>主题切换特效</span>
+          <input type="checkbox" id="themeEffectToggle">
+        </label>
+      </div>
+      <div class="bg-preview" id="bgPreviewBox">
+        <img id="bgPreview" alt="背景预览" draggable="false" hidden>
+        <span class="bg-preview-tip" id="bgPreviewTip">选择图片后可拖动、缩放</span>
+      </div>
+      <input type="file" id="bgFile" accept="image/*" hidden>
+      <div class="bg-actions">
+        <button class="btn ghost sm" id="bgChoose" type="button">选择图片</button>
+        <span class="bg-drag-tip" id="bgDragTip" hidden>在预览区拖动可调整位置</span>
+      </div>
+      <div class="bg-controls" id="bgControls" hidden>
+        <div class="bg-ctl">
+          <label for="bgScale">缩放</label>
+          <input type="range" id="bgScale" min="50" max="300" step="1" value="100">
+          <span class="bg-val" id="bgScaleVal">100%</span>
+        </div>
+        <div class="bg-ctl">
+          <label for="bgRotate">旋转</label>
+          <input type="range" id="bgRotate" min="-180" max="180" step="1" value="0">
+          <span class="bg-val" id="bgRotateVal">0°</span>
+        </div>
+        <div class="bg-ctl">
+          <label for="bgBlur">模糊</label>
+          <input type="range" id="bgBlur" min="0" max="30" step="1" value="0">
+          <span class="bg-val" id="bgBlurVal">0px</span>
+        </div>
+        <div class="bg-ctl">
+          <label for="bgOpacity">透明度</label>
+          <input type="range" id="bgOpacity" min="0" max="100" step="1" value="0">
+          <span class="bg-val" id="bgOpacityVal">0%</span>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn danger ghost" id="bgRemove" type="button">移除背景</button>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="bgCancel">关闭</button>
+      <button class="btn primary" id="bgSave" type="button" disabled>保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="clearMask" hidden>
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <h2>删除所有谷子</h2>
+      <button class="icon-btn" id="closeClear" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p>将删除全部藏品记录，柜子结构会保留。此操作不可恢复，确定继续吗？</p>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn ghost" id="cancelClear">取消</button>
+      <button class="btn danger" id="confirmClear">删除所有谷子</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="cropMask" hidden>
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <h2>编辑图</h2>
+      <button class="icon-btn" id="closeCrop" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="crop-box" id="cropBox">
+        <img id="cropImg" alt="裁切预览" draggable="false">
+      </div>
+      <div class="bg-controls">
+        <div class="bg-ctl">
+          <label for="cropScale">缩放</label>
+          <input type="range" id="cropScale" min="100" max="300" step="1" value="100">
+          <span class="bg-val" id="cropScaleVal">100%</span>
+        </div>
+        <div class="bg-ctl">
+          <label for="cropRotate">旋转</label>
+          <input type="range" id="cropRotate" min="-180" max="180" step="1" value="0">
+          <span class="bg-val" id="cropRotateVal">0°</span>
+        </div>
+      </div>
+      <div class="bg-actions">
+        <button class="btn ghost sm" id="cropReset" type="button">撤销编辑</button>
+        <button class="btn ghost sm" id="cropRotate90" type="button">旋转 90°</button>
+        <span class="bg-drag-tip">拖动图片调整位置</span>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn ghost" id="cropCancel">取消</button>
+      <button class="btn primary" id="cropConfirm">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="batch-bar" id="batchBar" hidden>
+  <span id="batchCount">已选 0 项</span>
+  <div class="batch-actions">
+    <button class="btn ghost sm" id="batchAll">全选本页</button>
+    <button class="btn danger sm" id="batchDelete">删除选中</button>
+    <button class="btn ghost sm" id="batchCancel">取消</button>
+  </div>
+</div>
+
+<div class="theme-fade" id="themeFade" hidden></div>
+
+<div class="toast" id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
