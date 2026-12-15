@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -21,7 +22,11 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image as PILImage
 
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    # 打包为桌面应用后，数据库与图片保存在 exe 所在目录
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
 IMAGES_DIR = BASE_DIR / "images"
 IMPORT_DIR = BASE_DIR / ".imports"
 DB_PATH = BASE_DIR / "data.db"
