@@ -234,8 +234,12 @@
           <select id="fStatus"></select>
         </div>
         <div class="field">
-          <label for="fIp">IP</label>
-          <input id="fIp">
+          <label for="fIpCompose">IP</label>
+          <div class="tag-field">
+            <div class="tag-list"></div>
+            <input class="tag-compose" id="fIpCompose" placeholder="输入后按「、」或回车">
+            <input id="fIp" class="tag-store" tabindex="-1" aria-hidden="true">
+          </div>
         </div>
         <div class="field">
           <label for="fCategory">分类</label>
@@ -246,8 +250,12 @@
           <input id="fAttribute">
         </div>
         <div class="field">
-          <label for="fRole">角色</label>
-          <input id="fRole" placeholder="多个角色用「、」分隔">
+          <label for="fRoleCompose">角色</label>
+          <div class="tag-field">
+            <div class="tag-list"></div>
+            <input class="tag-compose" id="fRoleCompose" placeholder="输入后按「、」或回车">
+            <input id="fRole" class="tag-store" tabindex="-1" aria-hidden="true">
+          </div>
         </div>
         <div class="field">
           <label for="fDate">入库日期</label>
@@ -312,8 +320,12 @@
           <input id="newName" required>
         </div>
         <div class="field">
-          <label for="newIp">IP *</label>
-          <input id="newIp" placeholder="多个 IP 用「、」分隔" required>
+          <label for="newIpCompose">IP *</label>
+          <div class="tag-field">
+            <div class="tag-list"></div>
+            <input class="tag-compose" id="newIpCompose" placeholder="输入后按「、」或回车">
+            <input id="newIp" class="tag-store" required tabindex="-1" aria-hidden="true">
+          </div>
         </div>
         <div class="field">
           <label for="newQty">数量 *</label>
@@ -341,8 +353,12 @@
           <input id="newAttribute">
         </div>
         <div class="field">
-          <label for="newRole">角色</label>
-          <input id="newRole" placeholder="多个角色用「、」分隔">
+          <label for="newRoleCompose">角色</label>
+          <div class="tag-field">
+            <div class="tag-list"></div>
+            <input class="tag-compose" id="newRoleCompose" placeholder="输入后按「、」或回车">
+            <input id="newRole" class="tag-store" tabindex="-1" aria-hidden="true">
+          </div>
         </div>
         <div class="field">
           <label for="newDate">入库日期</label>

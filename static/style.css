@@ -639,6 +639,85 @@ input::placeholder { color: var(--placeholder); }
 
 input:focus, select:focus, textarea:focus { border-color: var(--accent-line); }
 
+/* ---------- IP / 角色 标签输入 ---------- */
+.tag-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--input-bg);
+  cursor: text;
+}
+
+.tag-field:focus-within { border-color: var(--accent-line); }
+.tag-list { display: contents; }
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.tag-x {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.08);
+  color: inherit;
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tag-x:hover { background: rgba(0, 0, 0, 0.18); }
+
+.tag-compose {
+  flex: 1 1 90px;
+  min-width: 80px;
+  height: 26px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+}
+
+.tag-compose:focus { border-color: transparent; }
+.tag-store { display: none; }
+
+.tag-c0 { background: #ffe9a8; color: #6b5200; }
+.tag-c1 { background: #d9ecff; color: #1f5c8f; }
+.tag-c2 { background: #d9f5e3; color: #1f6b3d; }
+.tag-c3 { background: #f0e4ff; color: #5f3fa0; }
+.tag-c4 { background: #ffe1d3; color: #8a4b2a; }
+.tag-c5 { background: #e8e9f7; color: #4a4f78; }
+
+.tag-field-sm {
+  min-height: 30px;
+  padding: 2px 4px;
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.tag-field-sm:focus-within { border-color: var(--accent-line); background: var(--input-bg); }
+.tag-field-sm .tag-chip { font-size: 11px; padding: 1px 3px 1px 7px; }
+.tag-field-sm .tag-compose { min-width: 60px; height: 24px; }
+.entry-table .tag-compose { min-width: 60px; height: 24px; padding: 0 2px; }
+
+
 .filters input[type="search"] { flex: 1; min-width: 220px; }
 .filters select { min-width: 112px; color: var(--muted); }
 

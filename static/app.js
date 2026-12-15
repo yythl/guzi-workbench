@@ -80,6 +80,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindNewItem();
   bindDetailModal();
   bindImport();
+  initTagFields();
   bindDesktopWindow();
   $("#exportBtn").addEventListener("click", exportArchive);
   loadMeta();
@@ -834,6 +835,8 @@ const cropState = { img: null, x: 0, y: 0, scale: 100, rotate: 0, drag: null };
 function openNewDialog() {
   $("#newForm").reset();
   $("#newQty").value = 1;
+  refreshTagField("#newIp");
+  refreshTagField("#newRole");
   resetNewImages();
   $("#newMask").hidden = false;
   $("#newName").focus();
@@ -1461,9 +1464,11 @@ function openDetail(item) {
   $("#fPrice").value = item.price;
   $("#fDate").value = item.entry_date || "";
   $("#fIp").value = item.ip;
+  refreshTagField("#fIp");
   $("#fCategory").value = item.category;
   $("#fAttribute").value = item.attribute;
   $("#fRole").value = item.role;
+  refreshTagField("#fRole");
   $("#fNote").value = item.note;
   fillStatusSelect(item.status);
   $("#detailMask").hidden = false;
@@ -1599,13 +1604,14 @@ function addEntryRow() {
       '<option value="">未设置</option>' +
       STATUS_OPTIONS.map((s) => '<option value="' + s + '">' + s + "</option>").join("") +
     "</select></td>" +
-    '<td><input data-field="ip" placeholder="多个用、分隔"></td>' +
+    '<td><div class="tag-field tag-field-sm"><div class="tag-list"></div><input class="tag-compose" placeholder="、或回车"><input class="tag-store" data-field="ip"></div></td>' +
     '<td><input data-field="category" placeholder="吧唧 / 立牌"></td>' +
     '<td><input data-field="attribute" placeholder="官方 / 同人"></td>' +
-    '<td><input data-field="role" placeholder="多个用、分隔"></td>' +
+    '<td><div class="tag-field tag-field-sm"><div class="tag-list"></div><input class="tag-compose" placeholder="、或回车"><input class="tag-store" data-field="role"></div></td>' +
     '<td><input data-field="entry_date" placeholder="2026-01-01"></td>' +
     '<td><input data-field="note"></td>' +
     '<td><button class="icon-btn entry-del" type="button" title="删除此行">×</button></td>';
+  tr.querySelectorAll(".tag-field").forEach(initTagField);
   $("#entryBody").appendChild(tr);
   return tr;
 }
@@ -1655,6 +1661,95 @@ async function submitEntryRows() {
   } finally {
     btn.disabled = false;
   }
+}
+
+/* ---------- IP / 角色 标签输入 ---------- */
+const TAG_SEPARATORS = /[、,，]/;
+const TAG_COLOR_COUNT = 6;
+
+function initTagFields() {
+  $$(".tag-field").forEach(initTagField);
+}
+
+function initTagField(wrap) {
+  if (wrap.dataset.tagReady) return;
+  wrap.dataset.tagReady = "1";
+  const store = wrap.querySelector(".tag-store");
+  const list = wrap.querySelector(".tag-list");
+  const compose = wrap.querySelector(".tag-compose");
+  if (!store || !list || !compose) return;
+
+  const tags = () => store.value.split("、").map((s) => s.trim()).filter(Boolean);
+  const render = () => {
+    const values = tags();
+    store.value = values.join("、");
+    list.innerHTML = values.map((tag, index) =>
+      '<span class="tag-chip ' + tagColor(tag) + '">' + escapeHtml(tag) +
+      '<button type="button" class="tag-x" data-index="' + index + '" aria-label="移除">×</button></span>'
+    ).join("");
+  };
+  const add = (raw) => {
+    const parts = String(raw || "").split(TAG_SEPARATORS).map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) return;
+    const values = tags();
+    parts.forEach((part) => {
+      if (values.indexOf(part) === -1) values.push(part);
+    });
+    store.value = values.join("、");
+    render();
+  };
+  const commit = () => {
+    if (!compose.value) return;
+    add(compose.value);
+    compose.value = "";
+  };
+
+  compose.addEventListener("input", () => {
+    if (!TAG_SEPARATORS.test(compose.value)) return;
+    const parts = compose.value.split(TAG_SEPARATORS);
+    const rest = parts.pop();
+    add(parts.join("、"));
+    compose.value = rest;
+  });
+  compose.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit();
+    } else if (e.key === "Backspace" && !compose.value) {
+      const values = tags();
+      if (!values.length) return;
+      values.pop();
+      store.value = values.join("、");
+      render();
+    }
+  });
+  compose.addEventListener("blur", commit);
+  list.addEventListener("click", (e) => {
+    const btn = e.target.closest(".tag-x");
+    if (!btn) return;
+    const values = tags();
+    values.splice(Number(btn.dataset.index), 1);
+    store.value = values.join("、");
+    render();
+  });
+  wrap.addEventListener("click", (e) => {
+    if (e.target === wrap || e.target === list) compose.focus();
+  });
+
+  wrap.refreshTagValues = render;
+  render();
+}
+
+function tagColor(text) {
+  let hash = 0;
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) % 9973;
+  return "tag-c" + (hash % TAG_COLOR_COUNT);
+}
+
+function refreshTagField(field) {
+  const el = typeof field === "string" ? $(field) : field;
+  const wrap = el && el.closest(".tag-field");
+  if (wrap && wrap.refreshTagValues) wrap.refreshTagValues();
 }
 
 function setImportStatus(message, isError = false) {
