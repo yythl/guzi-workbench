@@ -46,11 +46,12 @@
 
 ### 导入与导出
 
-- 支持直接上传 `.xlsx`，或上传包含 Excel 与 images 文件夹的 `.zip`
+- 可直接在导入页的内置表格中录入数据，边看边填
+- 支持上传 `.xlsx`，或上传包含 Excel 与 images 文件夹的 `.zip`
 - 导入前预览、自动标记重复行、按行勾选后确认导入
 - Excel 内嵌图片会自动抽取，图片列可完全省略
-- 导入页提供「下载导入模板」按钮
-- 一键导出带图片的 Excel
+- 「下载导入模板」直接把内置模板另存到指定位置
+- 导出时弹出系统保存窗口，自选压缩包保存位置，导出带图片的 Excel
 
 ![导入](docs/screenshots/import.png)
 
@@ -94,7 +95,7 @@ Release 中提供打包好的独立桌面应用，双击 exe 直接打开独立�
 - 数据保存在 exe 同目录的 `data.db` 与 `images/` 文件夹，首次运行自动创建；备份或迁移时复制整个文件夹即可
 - 窗口为无边框样式：拖动顶部栏移动窗口，右上角按钮可最小化、最大化与关闭
 - 桌面窗口基于 Edge WebView2，Windows 10/11 通常已自带；若提示缺失，安装 Microsoft Edge WebView2 Runtime 即可
-- 自行打包：`pyinstaller --onefile --windowed --name "夜雨谷子管理工作台" --icon "static/favicon.ico" --add-data "templates;templates" --add-data "static;static" desktop.py`
+- 自行打包：`pyinstaller --onefile --windowed --name "夜雨谷子管理工作台" --icon "static/favicon.ico" --add-data "templates;templates" --add-data "static;static" --add-data "导入模板.xlsx;." desktop.py`
 
 ## 导入模板
 

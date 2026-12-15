@@ -145,15 +145,46 @@
     <section id="tab-import" class="panel" hidden>
       <div class="page-head">
         <h1>导入追加</h1>
-        <p>上传压缩包或 Excel，追加谷子记录；图片可在导入后补充</p>
+        <p>直接在表格中录入，或上传压缩包 / Excel；图片可在导入后补充</p>
       </div>
 
       <div class="card import-intro">
-        <h2>上传压缩包追加数据</h2>
-        <p>上传包含 Excel 的 .zip 压缩包，先导入谷子信息；图片无需填写，导入后可在藏品详情中上传原图并裁切生成编辑图。</p>
+        <h2>表格录入</h2>
+        <p>按列填写后导入并预览，谷子名称必填；图片可在导入后到藏品详情中补充。</p>
+        <div class="sheet-scroll">
+          <table class="entry-table">
+            <thead>
+              <tr>
+                <th class="col-name">谷子名称 *</th>
+                <th>数量</th>
+                <th>价格</th>
+                <th>状态</th>
+                <th>IP</th>
+                <th>分类</th>
+                <th>属性</th>
+                <th>角色</th>
+                <th>入库日期</th>
+                <th class="col-note">备注</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="entryBody"></tbody>
+          </table>
+        </div>
+        <div class="sheet-actions">
+          <button class="btn ghost sm" id="addEntryRow" type="button">添加一行</button>
+          <button class="btn ghost sm" id="resetEntryRows" type="button">清空</button>
+          <span class="template-tip">表格可横向滚动查看更多列</span>
+          <button class="btn primary sm" id="submitEntryRows" type="button">导入表格数据</button>
+        </div>
+      </div>
+
+      <div class="card import-intro">
+        <h2>上传压缩包或 Excel</h2>
+        <p>上传包含 Excel 的 .zip 压缩包或 .xlsx 表格，附加谷子记录；图片可在导入后补充。</p>
         <div class="template-row">
-          <a class="btn ghost sm" href="https://1827726571.share.123pan.cn/123pan/ekyKjv-HOUwA?pwd=yyth#" target="_blank" rel="noopener">下载导入模板</a>
-          <span class="template-tip">网盘提取码：yyth</span>
+          <button class="btn ghost sm" id="templateBtn" type="button">下载导入模板</button>
+          <span class="template-tip">将内置模板另存到你选择的位置</span>
         </div>
         <div class="dropzone" id="dropzone">
           <input type="file" id="fileInput" accept=".zip,.xlsx,.xlsm" hidden>

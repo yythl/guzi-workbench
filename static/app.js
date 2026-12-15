@@ -81,9 +81,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindDetailModal();
   bindImport();
   bindDesktopWindow();
-  $("#exportBtn").addEventListener("click", () => {
-    window.location.href = "/api/export";
-  });
+  $("#exportBtn").addEventListener("click", exportArchive);
   loadMeta();
   loadItems();
   loadBackgrounds();
@@ -124,6 +122,54 @@ function bindWindowDrag() {
 }
 
 window.addEventListener("pywebviewready", bindDesktopWindow);
+
+async function saveTemplate() {
+  const bridge = window.pywebview && window.pywebview.api;
+  if (!bridge || !bridge.save_template) {
+    toast("请在桌面应用中使用", "error");
+    return;
+  }
+  const btn = $("#templateBtn");
+  btn.disabled = true;
+  try {
+    const res = await bridge.save_template();
+    if (res && res.cancelled) return;
+    if (res && res.error) {
+      toast(res.error, "error");
+      return;
+    }
+    toast("模板已保存：" + res.path);
+  } catch (e) {
+    toast("保存失败：" + e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function exportArchive() {
+  const bridge = window.pywebview && window.pywebview.api;
+  if (!bridge || !bridge.export_zip) {
+    toast("请在桌面应用中使用", "error");
+    return;
+  }
+  const btn = $("#exportBtn");
+  btn.disabled = true;
+  toast("正在打包导出…");
+  try {
+    const res = await bridge.export_zip();
+    if (res && res.cancelled) {
+      toast("已取消导出");
+    } else if (res && res.error) {
+      toast(res.error, "error");
+    } else {
+      toast("已导出：" + res.path);
+    }
+  } catch (e) {
+    toast("导出失败：" + e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
 
 /* ---------- 主题 ---------- */
 
@@ -1516,6 +1562,99 @@ function bindImport() {
     const f = e.dataTransfer.files[0];
     if (f) handleFile(f);
   });
+  $("#templateBtn").addEventListener("click", saveTemplate);
+  bindEntryTable();
+}
+
+const ENTRY_FIELDS = ["name", "qty", "price", "status", "ip", "category", "attribute", "role", "entry_date", "note"];
+
+function bindEntryTable() {
+  const body = $("#entryBody");
+  body.innerHTML = "";
+  for (let i = 0; i < 5; i += 1) addEntryRow();
+  $("#addEntryRow").addEventListener("click", () => {
+    const tr = addEntryRow();
+    tr.querySelector("input").focus();
+  });
+  $("#resetEntryRows").addEventListener("click", () => {
+    body.innerHTML = "";
+    for (let i = 0; i < 5; i += 1) addEntryRow();
+  });
+  $("#submitEntryRows").addEventListener("click", submitEntryRows);
+  body.addEventListener("click", (e) => {
+    const btn = e.target.closest(".entry-del");
+    if (!btn) return;
+    btn.closest("tr").remove();
+    if (!body.children.length) addEntryRow();
+  });
+}
+
+function addEntryRow() {
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+    '<td><input data-field="name" placeholder="必填"></td>' +
+    '<td><input data-field="qty" type="number" min="0" step="1" placeholder="1"></td>' +
+    '<td><input data-field="price" type="number" min="0" step="0.01" placeholder="0.00"></td>' +
+    '<td><select data-field="status">' +
+      '<option value="">未设置</option>' +
+      STATUS_OPTIONS.map((s) => '<option value="' + s + '">' + s + "</option>").join("") +
+    "</select></td>" +
+    '<td><input data-field="ip" placeholder="多个用、分隔"></td>' +
+    '<td><input data-field="category" placeholder="吧唧 / 立牌"></td>' +
+    '<td><input data-field="attribute" placeholder="官方 / 同人"></td>' +
+    '<td><input data-field="role" placeholder="多个用、分隔"></td>' +
+    '<td><input data-field="entry_date" placeholder="2026-01-01"></td>' +
+    '<td><input data-field="note"></td>' +
+    '<td><button class="icon-btn entry-del" type="button" title="删除此行">×</button></td>';
+  $("#entryBody").appendChild(tr);
+  return tr;
+}
+
+function collectEntryRows() {
+  let missing = 0;
+  const rows = [];
+  $$("#entryBody tr").forEach((tr, index) => {
+    const data = {};
+    ENTRY_FIELDS.forEach((field) => {
+      const el = tr.querySelector('[data-field="' + field + '"]');
+      data[field] = el ? el.value.trim() : "";
+    });
+    if (!ENTRY_FIELDS.some((field) => data[field])) return;
+    if (!data.name) {
+      if (!missing) missing = index + 1;
+      return;
+    }
+    rows.push(data);
+  });
+  return { rows, missing };
+}
+
+async function submitEntryRows() {
+  const { rows, missing } = collectEntryRows();
+  if (missing) {
+    toast("表格第 " + missing + " 行缺少谷子名称", "error");
+    return;
+  }
+  if (!rows.length) {
+    toast("请先填写至少一行", "error");
+    return;
+  }
+  const btn = $("#submitEntryRows");
+  btn.disabled = true;
+  try {
+    const data = await api("/api/import/rows", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rows }),
+    });
+    state.preview = data;
+    renderPreview(data);
+    toast("已生成导入预览");
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function setImportStatus(message, isError = false) {

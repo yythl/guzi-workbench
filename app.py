@@ -29,6 +29,16 @@ IMAGES_DIR = BASE_DIR / "images"
 IMPORT_DIR = BASE_DIR / ".imports"
 DB_PATH = BASE_DIR / "data.db"
 SOURCE_XLSX = BASE_DIR / "谷獭社_谷子归档.xlsx"
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+TEMPLATE_NAME = "导入模板.xlsx"
+
+
+def template_path():
+    """优先使用 exe 同目录的模板，否则使用打包内置的模板。"""
+    local = BASE_DIR / TEMPLATE_NAME
+    if local.is_file():
+        return local
+    return BUNDLE_DIR / TEMPLATE_NAME
 
 HEADERS = ["谷子名称", "图片 1", "图片路径 1", "图片 2", "图片路径 2", "数量", "价格",
            "状态", "IP", "分类", "属性", "角色", "入库日期", "备注"]
@@ -989,6 +999,70 @@ def api_clear_items():
 
 # ---------- 导入 ----------
 
+def stage_preview(rows, filename, token):
+    """把解析出的数据行写入预览缓存，返回前端预览所需的结构。"""
+    with closing(get_db()) as conn:
+        # 新预览开始前清掉上一次的预览缓存，避免残留占用空间
+        old_tokens = [r[0] for r in conn.execute("SELECT token FROM import_batches").fetchall()]
+        if old_tokens:
+            conn.execute("PRAGMA secure_delete=ON")
+            conn.execute("DELETE FROM import_rows")
+            conn.execute("DELETE FROM import_batches")
+            conn.commit()
+            conn.execute("VACUUM")
+        existing = {norm_name(r["name"]) for r in conn.execute("SELECT name FROM items").fetchall()}
+        conn.execute("INSERT INTO import_batches (token, filename, created_at) VALUES (?, ?, ?)",
+                     (token, filename, datetime.now().isoformat(timespec="seconds")))
+        seen = set()
+        payload = []
+        for r in rows:
+            key = norm_name(r["name"])
+            dup = 1 if (key in existing or key in seen) else 0
+            seen.add(key)
+            cur = conn.execute("""
+                INSERT INTO import_rows (token, row_no, name, qty, price, status, ip, category,
+                                         attribute, role, entry_date, note, image1, image2,
+                                         stage1, stage2, dup)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (token, r["row_no"], r["name"], r["qty"], r["price"], r["status"], r["ip"],
+                  r["category"], r["attribute"], r["role"], r["entry_date"], r["note"],
+                  r["image1"], r["image2"], r["stage1"], r["stage2"], dup))
+            row_id = cur.lastrowid
+            payload.append({
+                "id": row_id,
+                "row_no": r["row_no"],
+                "name": r["name"],
+                "qty": r["qty"],
+                "price": r["price"],
+                "status": r["status"],
+                "ip": r["ip"],
+                "category": r["category"],
+                "attribute": r["attribute"],
+                "role": r["role"],
+                "entry_date": r["entry_date"],
+                "note": r["note"],
+                "url1": ("/api/import/stage/%s/%s" % (token, r["stage1"])) if r["stage1"] else image_url(r["image1"]),
+                "url2": ("/api/import/stage/%s/%s" % (token, r["stage2"])) if r["stage2"] else image_url(r["image2"]),
+                "dup": bool(dup),
+                "has_image": bool(r["stage1"] or r["stage2"] or r["image1"] or r["image2"]),
+            })
+        conn.commit()
+
+    for t in old_tokens:
+        shutil.rmtree(IMPORT_DIR / t, ignore_errors=True)
+
+    return {
+        "token": token,
+        "filename": filename,
+        "rows": payload,
+        "summary": {
+            "total": len(payload),
+            "duplicates": sum(1 for r in payload if r["dup"]),
+            "no_image": sum(1 for r in payload if not r["has_image"]),
+        },
+    }
+
+
 @app.post("/api/import/preview")
 def api_import_preview():
     file = request.files.get("file")
@@ -1034,66 +1108,47 @@ def api_import_preview():
         shutil.rmtree(batch_dir, ignore_errors=True)
         return jsonify(error="未读取到任何数据行，请确认表格包含“谷子名称”列"), 400
 
-    with closing(get_db()) as conn:
-        # 新预览开始前清掉上一次的预览缓存，避免残留占用空间
-        old_tokens = [r[0] for r in conn.execute("SELECT token FROM import_batches").fetchall()]
-        if old_tokens:
-            conn.execute("PRAGMA secure_delete=ON")
-            conn.execute("DELETE FROM import_rows")
-            conn.execute("DELETE FROM import_batches")
-            conn.commit()
-            conn.execute("VACUUM")
-        existing = {norm_name(r["name"]) for r in conn.execute("SELECT name FROM items").fetchall()}
-        conn.execute("INSERT INTO import_batches (token, filename, created_at) VALUES (?, ?, ?)",
-                     (token, file.filename, datetime.now().isoformat(timespec="seconds")))
-        seen = set()
-        payload = []
-        for r in rows:
-            key = norm_name(r["name"])
-            dup = 1 if (key in existing or key in seen) else 0
-            seen.add(key)
-            cur = conn.execute("""
-                INSERT INTO import_rows (token, row_no, name, qty, price, status, ip, category,
-                                         attribute, role, entry_date, note, image1, image2,
-                                         stage1, stage2, dup)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (token, r["row_no"], r["name"], r["qty"], r["price"], r["status"], r["ip"],
-                  r["category"], r["attribute"], r["role"], r["entry_date"], r["note"],
-                  r["image1"], r["image2"], r["stage1"], r["stage2"], dup))
-            row_id = cur.lastrowid
-            payload.append({
-                "id": row_id,
-                "row_no": r["row_no"],
-                "name": r["name"],
-                "qty": r["qty"],
-                "price": r["price"],
-                "status": r["status"],
-                "ip": r["ip"],
-                "category": r["category"],
-                "attribute": r["attribute"],
-                "role": r["role"],
-                "entry_date": r["entry_date"],
-                "note": r["note"],
-                "url1": ("/api/import/stage/%s/%s" % (token, r["stage1"])) if r["stage1"] else image_url(r["image1"]),
-                "url2": ("/api/import/stage/%s/%s" % (token, r["stage2"])) if r["stage2"] else image_url(r["image2"]),
-                "dup": bool(dup),
-                "has_image": bool(r["stage1"] or r["stage2"] or r["image1"] or r["image2"]),
-            })
-        conn.commit()
+    return jsonify(stage_preview(rows, file.filename, token))
 
-    for t in old_tokens:
-        shutil.rmtree(IMPORT_DIR / t, ignore_errors=True)
 
-    return jsonify({
-        "token": token,
-        "filename": file.filename,
-        "rows": payload,
-        "summary": {
-            "total": len(payload),
-            "duplicates": sum(1 for r in payload if r["dup"]),
-            "no_image": sum(1 for r in payload if not r["has_image"]),
-        },
-    })
+@app.post("/api/import/rows")
+def api_import_rows():
+    """接收页面内表格录入的数据行，走与文件导入相同的预览流程。"""
+    data = request.get_json(silent=True) or {}
+    raw_rows = data.get("rows")
+    if not isinstance(raw_rows, list) or not raw_rows:
+        return jsonify(error="请先填写表格内容"), 400
+
+    rows = []
+    for i, raw in enumerate(raw_rows, start=1):
+        if not isinstance(raw, dict):
+            continue
+        name = text(raw.get("name"))
+        if not name:
+            continue
+        rows.append({
+            "row_no": i,
+            "name": name,
+            "qty": to_int(raw.get("qty")),
+            "price": to_float(raw.get("price")),
+            "status": text(raw.get("status")),
+            "ip": text(raw.get("ip")),
+            "category": text(raw.get("category")),
+            "attribute": text(raw.get("attribute")),
+            "role": text(raw.get("role")),
+            "entry_date": to_date(raw.get("entry_date")),
+            "note": text(raw.get("note")),
+            "image1": "",
+            "image2": "",
+            "stage1": None,
+            "stage2": None,
+        })
+    if not rows:
+        return jsonify(error="请至少填写一行谷子名称"), 400
+
+    token = uuid.uuid4().hex
+    (IMPORT_DIR / token).mkdir(parents=True, exist_ok=True)
+    return jsonify(stage_preview(rows, "手动录入", token))
 
 
 @app.get("/api/import/stage/<token>/<path:filename>")
@@ -1196,8 +1251,8 @@ def embed_cell_image(ws, path, anchor):
     ws.add_image(img, anchor)
 
 
-@app.get("/api/export")
-def api_export():
+def create_export_zip():
+    """打包导出数据与图片，返回临时 zip 路径（由调用方负责删除）。"""
     with closing(get_db()) as conn:
         rows = conn.execute("SELECT * FROM items ORDER BY batch_no DESC, id ASC").fetchall()
 
@@ -1264,6 +1319,13 @@ def api_export():
         tmp_path.unlink(missing_ok=True)
         raise
 
+    return tmp_path
+
+
+@app.get("/api/export")
+def api_export():
+    tmp_path = create_export_zip()
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     resp = send_file(
         tmp_path,
         as_attachment=True,
