@@ -5,11 +5,9 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-import threading
 import time
 import urllib.parse
 import uuid
-import webbrowser
 import zipfile
 from contextlib import closing
 from datetime import date, datetime, timedelta
@@ -31,7 +29,6 @@ IMAGES_DIR = BASE_DIR / "images"
 IMPORT_DIR = BASE_DIR / ".imports"
 DB_PATH = BASE_DIR / "data.db"
 SOURCE_XLSX = BASE_DIR / "谷獭社_谷子归档.xlsx"
-PORT = 8686
 
 HEADERS = ["谷子名称", "图片 1", "图片路径 1", "图片 2", "图片路径 2", "数量", "价格",
            "状态", "IP", "分类", "属性", "角色", "入库日期", "备注"]
@@ -1283,7 +1280,3 @@ def too_large(_):
 
 
 init_db()
-
-if __name__ == "__main__":
-    threading.Timer(1.0, lambda: webbrowser.open("http://127.0.0.1:%d" % PORT)).start()
-    app.run(host="127.0.0.1", port=PORT, debug=False)

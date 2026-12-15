@@ -76,27 +76,24 @@
 - 图片处理：Pillow
 - 前端：原生 JavaScript + CSS，无构建步骤
 
-## 快速开始
+## 从源码运行
 
 ```bash
 pip install -r requirements.txt
-python app.py
+python desktop.py
 ```
 
-浏览器打开 <http://127.0.0.1:8686>。
-
-Windows 下也可以直接双击 `启动谷子管理后台.bat`。
+会直接打开独立的桌面窗口，不经过浏览器。
 
 首次运行会自动创建 `data.db` 与 `images/` 目录，无需手动初始化。
 
 ## Windows 桌面版
 
-Release 中提供打包好的独立桌面应用，双击 exe 直接打开独立窗口，不经过浏览器。
+Release 中提供打包好的独立桌面应用，双击 exe 直接打开独立窗口。
 
 - 数据保存在 exe 同目录的 `data.db` 与 `images/` 文件夹，首次运行自动创建；备份或迁移时复制整个文件夹即可
 - 窗口为无边框样式：拖动顶部栏移动窗口，右上角按钮可最小化、最大化与关闭
 - 桌面窗口基于 Edge WebView2，Windows 10/11 通常已自带；若提示缺失，安装 Microsoft Edge WebView2 Runtime 即可
-- 想从源码启动桌面窗口：`pip install pywebview`，然后运行 `python desktop.py`
 - 自行打包：`pyinstaller --onefile --windowed --name "夜雨谷子管理工作台" --icon "static/favicon.ico" --add-data "templates;templates" --add-data "static;static" desktop.py`
 
 ## 导入模板
@@ -132,10 +129,9 @@ Release 中提供打包好的独立桌面应用，双击 exe 直接打开独立�
 │   ├── app.js              # 前端逻辑
 │   ├── style.css           # 界面样式
 │   ├── icon.png            # 应用图标
-│   └── favicon.ico         # 浏览器与 exe 图标
+│   └── favicon.ico         # exe 打包图标
 ├── docs/screenshots/       # README 截图
 ├── 导入模板.xlsx            # 导入模板
-├── 启动谷子管理后台.bat
 ├── requirements.txt
 └── data.db / images/       # 运行时生成，已在 .gitignore 中排除
 ```
