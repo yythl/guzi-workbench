@@ -92,6 +92,7 @@ Windows 下也可以直接双击 `启动谷子管理后台.bat`。
 Release 中提供打包好的独立桌面应用，双击 exe 直接打开独立窗口，不经过浏览器。
 
 - 数据保存在 exe 同目录的 `data.db` 与 `images/` 文件夹，首次运行自动创建；备份或迁移时复制整个文件夹即可
+- 窗口为无边框样式：拖动顶部栏移动窗口，右上角按钮可最小化、最大化与关闭
 - 桌面窗口基于 Edge WebView2，Windows 10/11 通常已自带；若提示缺失，安装 Microsoft Edge WebView2 Runtime 即可
 - 想从源码启动桌面窗口：`pip install pywebview`，然后运行 `python desktop.py`
 - 自行打包：`pyinstaller --onefile --windowed --name "夜雨谷子管理工作台" --add-data "templates;templates" --add-data "static;static" desktop.py`

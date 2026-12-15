@@ -80,6 +80,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindNewItem();
   bindDetailModal();
   bindImport();
+  bindDesktopWindow();
   $("#exportBtn").addEventListener("click", () => {
     window.location.href = "/api/export";
   });
@@ -89,6 +90,40 @@ document.addEventListener("DOMContentLoaded", () => {
   loadNodeThemes();
   loadThemeEffect();
 });
+
+/* ---------- 桌面窗口（无边框） ---------- */
+
+let desktopBound = false;
+
+function bindDesktopWindow() {
+  if (desktopBound || !window.pywebview || !$("#winControls")) return;  desktopBound = true;
+  document.documentElement.classList.add("desktop");
+  $("#winControls").hidden = false;
+  const api = window.pywebview.api;
+  $("#winMin").addEventListener("click", () => { api.minimize().catch(() => {}); });
+  $("#winMax").addEventListener("click", () => { api.toggle_max().catch(() => {}); });
+  $("#winClose").addEventListener("click", () => { api.close().catch(() => {}); });
+  bindWindowDrag();
+}
+
+function bindWindowDrag() {
+  const bar = $(".topbar");
+  const api = window.pywebview.api;
+  let drag = null;
+  bar.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
+    if (event.target.closest("button, a, input, select, textarea")) return;
+    drag = { sx: event.screenX, sy: event.screenY, wx: window.screenX, wy: window.screenY };
+    event.preventDefault();
+  });
+  window.addEventListener("mousemove", (event) => {
+    if (!drag) return;
+    api.move_to(drag.wx + event.screenX - drag.sx, drag.wy + event.screenY - drag.sy).catch(() => {});
+  });
+  window.addEventListener("mouseup", () => { drag = null; });
+}
+
+window.addEventListener("pywebviewready", bindDesktopWindow);
 
 /* ---------- 主题 ---------- */
 
