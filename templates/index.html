@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>夜雨谷子管理工作台</title>
+<link rel="icon" type="image/x-icon" href="/static/favicon.ico">
 <script>
   (function () {
     var t = localStorage.getItem("guzi-theme") || "yellow";
@@ -16,7 +17,6 @@
 <img id="pageBg" class="page-bg" alt="" hidden>
 <header class="topbar">
   <div class="brand">
-    <img class="brand-logo" src="/static/icon.png" alt="">
     <div class="brand-text">
       <h1>夜雨谷子管理工作台</h1>
       <span>谷子档案馆</span>
@@ -41,6 +41,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V6"/><path d="m6 12 6-6 6 6"/></svg>
       <span>导出</span>
     </button>
+    <button class="help-btn" id="helpBtn" type="button" title="使用教程" aria-label="使用教程">?</button>
     <div class="win-controls" id="winControls" hidden>
       <button class="win-btn" id="winMin" type="button" title="最小化" aria-label="最小化">
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7"/></svg>
@@ -174,7 +175,7 @@
         <div class="sheet-actions">
           <button class="btn ghost sm" id="addEntryRow" type="button">添加一行</button>
           <button class="btn ghost sm" id="resetEntryRows" type="button">清空</button>
-          <span class="template-tip">表格可横向滚动查看更多列</span>
+          <span class="template-tip">可从 Excel 直接粘贴多行；数量/价格为数字，状态限囤货中 / 部分已出 / 已卖出</span>
           <button class="btn primary sm" id="submitEntryRows" type="button">导入表格数据</button>
         </div>
       </div>
@@ -190,6 +191,11 @@
           <input type="file" id="fileInput" accept=".zip,.xlsx,.xlsm" hidden>
           <div class="drop-title">点击选择或拖拽文件到这里</div>
           <div class="drop-sub">支持 .zip（内含 Excel）或 .xlsx 表格，单文件上限 300MB</div>
+        </div>
+        <a class="link-hint" id="shopLink" href="https://web.shanbay.com/goods-next/" target="_blank" rel="noopener">仅支持谷獭社导出的原图包链接</a>
+        <div class="link-row">
+          <input id="zipUrlInput" type="text" placeholder="粘贴谷獭社压缩包链接（以 .zip 结尾）">
+          <button class="btn ghost sm" id="zipUrlBtn" type="button">从链接导入</button>
         </div>
         <div id="importStatus" class="import-status" hidden></div>
       </div>
@@ -215,6 +221,15 @@
           <img id="detailImg2" alt="编辑图">
           <figcaption>编辑图</figcaption>
         </figure>
+      </div>
+      <div class="extra-images">
+        <div class="extra-head">
+          <span>附加照片</span>
+          <span class="extra-tip">原图用于制作编辑图（封面），同一谷子的其他照片放在这里</span>
+          <button class="btn ghost sm" id="addExtraBtn" type="button">添加照片</button>
+          <input type="file" id="extraFileInput" accept="image/*" multiple hidden>
+        </div>
+        <div class="extra-list" id="extraList"></div>
       </div>
       <form id="editForm" class="edit-form" autocomplete="off">
         <div class="field span2">
@@ -242,8 +257,12 @@
           </div>
         </div>
         <div class="field">
-          <label for="fCategory">分类</label>
-          <input id="fCategory">
+          <label for="fCategoryCompose">分类</label>
+          <div class="tag-field">
+            <div class="tag-list"></div>
+            <input class="tag-compose" id="fCategoryCompose" placeholder="输入后按「、」或回车">
+            <input id="fCategory" class="tag-store" tabindex="-1" aria-hidden="true">
+          </div>
         </div>
         <div class="field">
           <label for="fAttribute">属性</label>
@@ -265,6 +284,13 @@
           <label for="fNote">备注</label>
           <textarea id="fNote" rows="2"></textarea>
         </div>
+        <div class="custom-fields span2">
+          <div class="custom-head">
+            <span>自定义字段</span>
+            <button class="btn ghost sm" id="cfSetupBtn" type="button">设置字段</button>
+          </div>
+          <div id="customFieldList" class="custom-field-list"></div>
+        </div>
       </form>
     </div>
     <div class="modal-foot">
@@ -272,6 +298,27 @@
       <div class="spacer"></div>
       <button class="btn ghost" id="cancelEdit">取消</button>
       <button class="btn primary" id="saveBtn">保存修改</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="cfMask" hidden>
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <h2>自定义字段</h2>
+      <button class="icon-btn" id="cfClose" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="cf-editor">
+        <p class="cf-hint">最多 3 个字段。单选、多选会弹出选项菜单；导入时按字段名称匹配表格列标题。</p>
+        <div id="cfRows"></div>
+        <button class="btn ghost sm" id="cfAddRow" type="button">+ 添加字段</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn ghost" id="cfCancel">取消</button>
+      <button class="btn primary" id="cfSave">保存</button>
     </div>
   </div>
 </div>
@@ -314,6 +361,15 @@
           <figcaption>编辑图 <button class="img-replace" type="button" id="newEdit2" disabled>编辑</button></figcaption>
         </figure>
       </div>
+      <div class="extra-images">
+        <div class="extra-head">
+          <span>附加照片</span>
+          <span class="extra-tip">同一谷子的其他照片，最多 4 张</span>
+          <button class="btn ghost sm" id="newExtraBtn" type="button">添加照片</button>
+          <input type="file" id="newExtraInput" accept="image/*" multiple hidden>
+        </div>
+        <div class="extra-list" id="newExtraList"></div>
+      </div>
       <form id="newForm" class="edit-form" autocomplete="off">
         <div class="field span2">
           <label for="newName">谷子名称 *</label>
@@ -345,8 +401,12 @@
           </select>
         </div>
         <div class="field">
-          <label for="newCategory">分类</label>
-          <input id="newCategory">
+          <label for="newCategoryCompose">分类</label>
+          <div class="tag-field">
+            <div class="tag-list"></div>
+            <input class="tag-compose" id="newCategoryCompose" placeholder="输入后按「、」或回车">
+            <input id="newCategory" class="tag-store" tabindex="-1" aria-hidden="true">
+          </div>
         </div>
         <div class="field">
           <label for="newAttribute">属性</label>
@@ -471,7 +531,7 @@
 <div class="modal-mask" id="cropMask" hidden>
   <div class="modal modal-sm">
     <div class="modal-head">
-      <h2>编辑图</h2>
+      <h2 id="cropTitle">编辑图</h2>
       <button class="icon-btn" id="closeCrop" aria-label="关闭">×</button>
     </div>
     <div class="modal-body">
@@ -503,6 +563,100 @@
     </div>
   </div>
 </div>
+
+<div class="modal-mask" id="helpMask" hidden>
+  <div class="modal help-modal">
+    <div class="modal-head">
+      <h2>使用教程</h2>
+      <button class="icon-btn" id="closeHelp" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="help-layout">
+      <nav class="help-toc" id="helpToc" aria-label="教程目录"></nav>
+      <div class="help-content" id="helpContent">
+        <section class="help-section">
+          <h3>快速上手</h3>
+          <p>应用完全在本机运行，数据保存在程序同目录的 data.db 与 images 文件夹中，不连接任何云端服务。</p>
+          <p>顶部可在「藏品库」与「导入」之间切换；左侧是柜子 / IP 结构树，中间是藏品列表或卡片。</p>
+        </section>
+        <section class="help-section">
+          <h3>窗口与快捷键</h3>
+          <ul>
+            <li>拖动顶部栏移动窗口，拖动四边或四角调整窗口大小。</li>
+            <li>右上角按钮可最小化、最大化与关闭。</li>
+            <li>按 <kbd>Esc</kbd> 在全屏与窗口模式之间切换。</li>
+            <li>鼠标滚轮或 <kbd>↑</kbd> <kbd>↓</kbd> 上下滚动页面。</li>
+            <li><kbd>←</kbd> 翻到上一页，<kbd>→</kbd> 翻到下一页。</li>
+            <li>右下角悬浮按钮可快速回到顶部。</li>
+          </ul>
+        </section>
+        <section class="help-section">
+          <h3>浏览与筛选</h3>
+          <ul>
+            <li>右上角可切换列表 / 卡片视图，卡片视图可设置每行列数。</li>
+            <li>搜索框支持按名称、角色、IP、分类、备注搜索。</li>
+            <li>下方四个下拉框可按 IP、分类、属性、状态筛选，点「重置」恢复。</li>
+            <li>长按任意条目进入多选，点击可勾选，底部按钮可批量删除。</li>
+          </ul>
+        </section>
+        <section class="help-section">
+          <h3>新建与编辑藏品</h3>
+          <ul>
+            <li>点「新建谷子」，填写名称、IP、数量等字段后保存。</li>
+            <li>点击列表或卡片打开详情，可直接修改全部字段并保存。</li>
+            <li>IP 与角色输入「、」或按回车会拆成浅色标签，一个条目可以同时属于多个 IP / 推角。</li>
+          </ul>
+        </section>
+        <section class="help-section">
+          <h3>图片与裁切</h3>
+          <ul>
+            <li>在详情中上传原图后会自动打开裁切编辑器。</li>
+            <li>可缩放、旋转与拖动取景，保存后生成 1000 × 1000 的编辑图。</li>
+            <li>编辑图只能由原图生成；替换原图时旧的图片会一并删除。</li>
+          </ul>
+        </section>
+        <section class="help-section">
+          <h3>柜子与 IP 结构树</h3>
+          <ul>
+            <li>左侧结构树按「柜子 / IP → 角色」组织藏品，点击节点即可只看该节点。</li>
+            <li>把条目拖到某个节点上，或拖动树节点，可调整归属。</li>
+            <li>点结构树顶部的「＋」新建柜子。</li>
+          </ul>
+        </section>
+        <section class="help-section">
+          <h3>主题与页面背景</h3>
+          <ul>
+            <li>顶部 8 个圆点是主题色，选择后会记住。</li>
+            <li>「背景」可为当前柜子 / IP 单独设置背景图片、模糊与透明度。</li>
+            <li>进入某个柜子 / IP 时会自动切换到它自己的背景与主题。</li>
+          </ul>
+        </section>
+        <section class="help-section">
+          <h3>导入数据</h3>
+          <ul>
+            <li>导入页可以直接在表格里逐行录入，「下载导入模板」会把 Excel 模板另存到指定位置。</li>
+            <li>从 Excel 复制的多行内容可以直接粘贴到表格里；数量、价格、状态、入库日期会自动校验，错误的单元格会标红。</li>
+            <li>也可以上传 .xlsx，或上传包含 Excel 与 images 文件夹的压缩包；导入前可预览并勾选要导入的行。</li>
+          </ul>
+        </section>
+        <section class="help-section">
+          <h3>导出与备份</h3>
+          <ul>
+            <li>点「导出」选择保存位置，会生成包含 Excel 与图片的压缩包。</li>
+            <li>备份时可以整个程序文件夹一起复制，data.db 与 images 就是全部数据。</li>
+          </ul>
+        </section>
+        <section class="help-section">
+          <h3>彻底删除</h3>
+          <p>单条删除、批量删除、删除所有谷子都是彻底删除：数据库会重建以释放空间，对应的图片文件也会一起删除，无法恢复。</p>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<button class="to-top" id="toTop" type="button" title="回到顶部" aria-label="回到顶部" hidden>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+</button>
 
 <div class="batch-bar" id="batchBar" hidden>
   <span id="batchCount">已选 0 项</span>

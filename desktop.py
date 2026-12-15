@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """桌面窗口入口：无边框 WebView2 窗口，不弹出浏览器。"""
+import ctypes
+import os
 import shutil
 import socket
+import sys
 import threading
 import time
 from datetime import datetime
@@ -14,11 +17,18 @@ import app as appmod
 HOST = "127.0.0.1"
 
 
+def app_icon_path():
+    """返回打包或源码运行时的窗口图标路径。"""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / "static" / "favicon.ico"
+
+
 class WindowApi:
     """页面内的窗口控制按钮调用这些方法。"""
 
     def __init__(self):
         self.maxed = False
+        self.fullscreen = False
 
     def minimize(self):
         webview.windows[0].minimize()
@@ -30,12 +40,46 @@ class WindowApi:
         else:
             win.maximize()
         self.maxed = not self.maxed
+        return self.maxed
+
+    def toggle_fullscreen(self):
+        """ESC 键在全屏与窗口模式之间切换。"""
+        self.fullscreen = not self.fullscreen
+        webview.windows[0].toggle_fullscreen()
+        return self.fullscreen
 
     def close(self):
         webview.windows[0].destroy()
 
+    def open_url(self, url):
+        """用系统默认浏览器打开外部链接。"""
+        url = str(url or "")
+        if not url.startswith("https://"):
+            return {"error": "链接错误"}
+        os.startfile(url)
+        return {"ok": True}
+
     def move_to(self, x, y):
         webview.windows[0].move(int(x), int(y))
+
+    def resize_to(self, x, y, width, height):
+        """按拖动边框的结果同时调整窗口位置与大小（参数为逻辑像素）。"""
+        native = webview.windows[0].native
+        width = max(int(width), 1024)
+        height = max(int(height), 700)
+        hwnd = native.Handle.ToInt64()
+        scale = ctypes.windll.user32.GetDpiForWindow(hwnd) / 96.0
+        SWP_NOZORDER = 0x0004
+        SWP_SHOWWINDOW = 0x0040
+        ctypes.windll.user32.SetWindowPos(
+            hwnd,
+            0,
+            int(x * scale),
+            int(y * scale),
+            int(width * scale),
+            int(height * scale),
+            SWP_NOZORDER | SWP_SHOWWINDOW,
+        )
 
     def save_template(self):
         """把内置 Excel 模板另存到用户选择的位置。"""
@@ -126,7 +170,7 @@ def main():
         easy_drag=False,
         js_api=WindowApi(),
     )
-    webview.start()
+    webview.start(icon=str(app_icon_path()))
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import filecmp
 import io
 import json
 import re
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 from contextlib import closing
@@ -40,8 +42,6 @@ def template_path():
         return local
     return BUNDLE_DIR / TEMPLATE_NAME
 
-HEADERS = ["谷子名称", "图片 1", "图片路径 1", "图片 2", "图片路径 2", "数量", "价格",
-           "状态", "IP", "分类", "属性", "角色", "入库日期", "备注"]
 STATUS_OPTIONS = ["囤货中", "部分已出", "已卖出"]
 
 SCHEMA = """
@@ -64,6 +64,15 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE INDEX IF NOT EXISTS idx_items_name ON items(name);
 
+CREATE TABLE IF NOT EXISTS item_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  source TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_item_images_item_id ON item_images(item_id);
+
 CREATE TABLE IF NOT EXISTS import_batches (
   token TEXT PRIMARY KEY,
   filename TEXT,
@@ -77,9 +86,24 @@ CREATE TABLE IF NOT EXISTS import_rows (
   attribute TEXT, role TEXT, entry_date TEXT, note TEXT,
   image1 TEXT, image2 TEXT,
   stage1 TEXT, stage2 TEXT,
+  custom TEXT,
   dup INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_import_rows_token ON import_rows(token);
+
+CREATE TABLE IF NOT EXISTS custom_fields (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  type TEXT DEFAULT 'text',
+  options TEXT DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS item_custom (
+  item_id INTEGER NOT NULL,
+  field_id INTEGER NOT NULL,
+  value TEXT DEFAULT '',
+  PRIMARY KEY (item_id, field_id)
+);
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -112,6 +136,14 @@ def init_db():
         cols = [r[1] for r in conn.execute("PRAGMA table_info(items)").fetchall()]
         if "batch_no" not in cols:
             conn.execute("ALTER TABLE items ADD COLUMN batch_no INTEGER DEFAULT 0")
+        import_cols = [r[1] for r in conn.execute("PRAGMA table_info(import_rows)").fetchall()]
+        if "stage_extra" not in import_cols:
+            conn.execute("ALTER TABLE import_rows ADD COLUMN stage_extra TEXT")
+        if "custom" not in import_cols:
+            conn.execute("ALTER TABLE import_rows ADD COLUMN custom TEXT")
+        img_cols = [r[1] for r in conn.execute("PRAGMA table_info(item_images)").fetchall()]
+        if "source" not in img_cols:
+            conn.execute("ALTER TABLE item_images ADD COLUMN source TEXT DEFAULT ''")
         count = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
         conn.commit()
     if count == 0 and SOURCE_XLSX.is_file():
@@ -255,18 +287,30 @@ def parse_xlsx(source, stage_dir=None, resolve_path=None):
 
     c_name = find("谷子名称", "名称")
     c_img1 = find("图片 1", "图片1")
-    c_path1 = find("图片路径 1", "图片路径1")
     c_img2 = find("图片 2", "图片2")
-    c_path2 = find("图片路径 2", "图片路径2")
-    c_qty = find("数量")
-    c_price = find("价格")
-    c_status = find("状态")
+    # 谷獭社按记录图片数量导出「图片路径 1..N」，单图时列名无序号，全部读取避免丢图
+    path_cols = []
+    for i, h in enumerate(header):
+        m = re.match(r"^图片路径\s*(\d*)$", h)
+        if m:
+            path_cols.append((int(m.group(1) or 1), i))
+    path_cols.sort()
+    c_qty = find("数量", "买入数量")
+    c_price = find("价格", "买入总价")
+    c_status = find("状态", "订单状态")
     c_ip = find("IP")
-    c_cat = find("分类")
+    c_cat = find("分类", "种类")
     c_attr = find("属性")
     c_role = find("角色")
-    c_date = find("入库日期")
+    c_date = find("入库日期", "入库时间")
     c_note = find("备注")
+    # 自定义字段按名称匹配列标题
+    with closing(get_db()) as conn:
+        custom_cols = [
+            (r["id"], index[r["name"]])
+            for r in conn.execute("SELECT id, name FROM custom_fields")
+            if r["name"] in index
+        ]
     if c_name is None:
         raise ValueError("未找到“谷子名称”列")
 
@@ -292,6 +336,26 @@ def parse_xlsx(source, stage_dir=None, resolve_path=None):
         name = text(cell(values, c_name))
         if not name:
             continue
+        # 谷獭社最多导出 5 张图片，这里同样只取前 5 张
+        paths = [
+            p for p in (resolve(cell(values, col)) for _, col in path_cols) if p
+        ][:5]
+        image1, image2, extras = "", "", []
+        if any(("_原图" in p or "_编辑图" in p) for p in paths):
+            # 谷獭社导出包：按文件名区分原图/编辑图，编辑图多余部分作为附加照片
+            orig = [p for p in paths if "_原图" in p]
+            edited = [p for p in paths if "_编辑图" in p]
+            other = [p for p in paths if p not in orig and p not in edited]
+            rest = edited + other
+            image2 = rest[0] if rest else ""
+            # 谷獭社导出多图记录时不含原图，用第一张编辑图兜底原图槽
+            # （提交时两次 adopt 会落盘为两个独立文件，互不影响）
+            image1 = orig[0] if orig else image2
+            extras = rest[1:]
+        else:
+            image1 = paths[0] if paths else ""
+            image2 = paths[1] if len(paths) > 1 else ""
+            extras = paths[2:]
         record = {
             "row_no": r_i,
             "name": name,
@@ -304,10 +368,14 @@ def parse_xlsx(source, stage_dir=None, resolve_path=None):
             "role": text(cell(values, c_role)),
             "entry_date": to_date(cell(values, c_date)),
             "note": text(cell(values, c_note)),
-            "image1": resolve(cell(values, c_path1)),
-            "image2": resolve(cell(values, c_path2)),
+            "image1": image1,
+            "image2": image2,
+            "extras": extras,
             "stage1": None,
             "stage2": None,
+            "stage_extra": [],
+            "custom": {str(fid): text(cell(values, idx))
+                       for fid, idx in custom_cols if text(cell(values, idx))},
         }
         if stage_dir is not None:
             slots = {}
@@ -381,7 +449,7 @@ def item_values(r):
             r["image1"], r["image2"], 0)
 
 
-def item_json(row):
+def item_json(row, extras=None, custom=None):
     return {
         "id": row["id"],
         "name": row["name"],
@@ -399,7 +467,37 @@ def item_json(row):
         "url1": image_url(row["image1"]),
         "url2": image_url(row["image2"]),
         "cover": image_url(row["image2"]) or image_url(row["image1"]),
+        "extra": extras or [],
+        "custom": custom or {},
     }
+
+
+def extras_json(conn, item_id):
+    rows = conn.execute(
+        "SELECT id, path, source FROM item_images WHERE item_id = ? ORDER BY id", (item_id,)
+    ).fetchall()
+    return [{"id": r["id"], "url": image_url(r["path"]), "source": image_url(r["source"])}
+            for r in rows]
+
+
+CUSTOM_TYPES = ("text", "single", "multi")
+CUSTOM_MAX = 3
+CUSTOM_RESERVED = {"谷子名称", "数量", "价格", "状态", "IP", "分类", "属性", "角色",
+                   "入库日期", "备注", "图片", "图片路径"}
+
+
+def custom_fields_list(conn):
+    return [
+        {"id": r["id"], "name": r["name"], "type": r["type"],
+         "options": json.loads(r["options"] or "[]")}
+        for r in conn.execute("SELECT * FROM custom_fields ORDER BY id")
+    ]
+
+
+def custom_values(conn, item_id):
+    return {str(r["field_id"]): r["value"] for r in
+            conn.execute("SELECT field_id, value FROM item_custom WHERE item_id = ?",
+                         (item_id,))}
 
 
 # ---------- 页面与图片 ----------
@@ -441,9 +539,9 @@ def api_items():
                 ips = [val] if text(args.get("role")) else ip_subtree(conn, val)
                 where.append("(" + " OR ".join(["('、' || REPLACE(ip, ' ', '') || '、') LIKE ?"] * len(ips)) + ")")
                 params += ["%、" + ip + "、%" for ip in ips]
-            elif key == "role":
-                # 角色同样用「、」分隔，筛选时按单个角色匹配
-                where.append("('、' || REPLACE(role, ' ', '') || '、') LIKE ?")
+            elif key in ("role", "category"):
+                # 角色、分类同样用「、」分隔，筛选时按单个值匹配
+                where.append("('、' || REPLACE(%s, ' ', '') || '、') LIKE ?" % key)
                 params.append("%、" + val + "、%")
             else:
                 where.append(key + " = ?")
@@ -454,8 +552,25 @@ def api_items():
             "SELECT * FROM items" + wsql + " ORDER BY batch_no DESC, id ASC LIMIT ? OFFSET ?",
             [*params, size, (page - 1) * size],
         ).fetchall()
+        extras = {}
+        custom = {}
+        ids = [r["id"] for r in rows]
+        if ids:
+            marks = ",".join("?" * len(ids))
+            for r in conn.execute(
+                "SELECT id, item_id, path, source FROM item_images WHERE item_id IN (%s) ORDER BY id" % marks,
+                ids,
+            ):
+                extras.setdefault(r["item_id"], []).append(
+                    {"id": r["id"], "url": image_url(r["path"]), "source": image_url(r["source"])}
+                )
+            for r in conn.execute(
+                "SELECT item_id, field_id, value FROM item_custom WHERE item_id IN (%s)" % marks,
+                ids,
+            ):
+                custom.setdefault(r["item_id"], {})[str(r["field_id"])] = r["value"]
     return jsonify({
-        "items": [item_json(r) for r in rows],
+        "items": [item_json(r, extras.get(r["id"], []), custom.get(r["id"], {})) for r in rows],
         "total": total,
         "page": page,
         "pages": max(1, (total + size - 1) // size),
@@ -473,9 +588,13 @@ def api_meta():
         for row in conn.execute("SELECT ip FROM items WHERE IFNULL(ip, '') <> ''"):
             ips.update(split_ips(row[0]))
 
+        categories = set()
+        for row in conn.execute("SELECT category FROM items WHERE IFNULL(category, '') <> ''"):
+            categories.update(split_ips(row[0]))
+
         data = {
             "ip": sorted(ips),
-            "category": values("category"),
+            "category": sorted(categories),
             "attribute": values("attribute"),
             "status": values("status"),
             "status_options": STATUS_OPTIONS,
@@ -611,6 +730,71 @@ def api_theme_save():
         conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('theme', ?)", (theme,))
         conn.commit()
     return jsonify({"theme": theme})
+
+
+@app.get("/api/custom_fields")
+def api_custom_fields():
+    with closing(get_db()) as conn:
+        return jsonify({"fields": custom_fields_list(conn)})
+
+
+@app.put("/api/custom_fields")
+def api_custom_fields_save():
+    data = request.get_json(silent=True) or {}
+    raw = data.get("fields")
+    if not isinstance(raw, list):
+        return jsonify(error="字段格式无效"), 400
+    if len(raw) > CUSTOM_MAX:
+        return jsonify(error="最多支持 %d 个自定义字段" % CUSTOM_MAX), 400
+    cleaned = []
+    names = set()
+    for item in raw:
+        name = text(item.get("name"))
+        if not name:
+            return jsonify(error="字段名称不能为空"), 400
+        if name in CUSTOM_RESERVED:
+            return jsonify(error="「%s」与内置字段重名，请换个名称" % name), 400
+        if name in names:
+            return jsonify(error="字段名称不能重复"), 400
+        names.add(name)
+        ftype = text(item.get("type"))
+        if ftype not in CUSTOM_TYPES:
+            ftype = "text"
+        options = item.get("options") or []
+        if isinstance(options, str):
+            options = re.split(r"[、,，\n]", options)
+        options = [text(o) for o in options if text(o)]
+        cleaned.append({"id": item.get("id"), "name": name, "type": ftype, "options": options})
+    with closing(get_db()) as conn:
+        keep = []
+        for f in cleaned:
+            fid = f["id"]
+            if isinstance(fid, str) and fid.isdigit():
+                fid = int(fid)
+            if isinstance(fid, int):
+                exists = conn.execute("SELECT id FROM custom_fields WHERE id = ?", (fid,)).fetchone()
+                if exists:
+                    conn.execute(
+                        "UPDATE custom_fields SET name = ?, type = ?, options = ? WHERE id = ?",
+                        (f["name"], f["type"], json.dumps(f["options"], ensure_ascii=False), fid),
+                    )
+                    keep.append(fid)
+                    continue
+            cur = conn.execute(
+                "INSERT INTO custom_fields (name, type, options) VALUES (?, ?, ?)",
+                (f["name"], f["type"], json.dumps(f["options"], ensure_ascii=False)),
+            )
+            keep.append(cur.lastrowid)
+        if keep:
+            marks = ",".join("?" * len(keep))
+            conn.execute("DELETE FROM item_custom WHERE field_id NOT IN (%s)" % marks, keep)
+            conn.execute("DELETE FROM custom_fields WHERE id NOT IN (%s)" % marks, keep)
+        else:
+            conn.execute("DELETE FROM item_custom")
+            conn.execute("DELETE FROM custom_fields")
+        conn.commit()
+        fields = custom_fields_list(conn)
+    return jsonify({"fields": fields})
 
 
 @app.get("/api/card_cols")
@@ -847,17 +1031,35 @@ def api_update_item(item_id):
     for key in ("status", "ip", "category", "attribute", "role", "note"):
         if key in data:
             fields[key] = text(data.get(key))
-    if not fields:
+    custom = data.get("custom")
+    if not fields and custom is None:
         return jsonify(error="没有可更新的字段"), 400
     with closing(get_db()) as conn:
         row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         if row is None:
             return jsonify(error="记录不存在"), 404
-        sets = ", ".join(k + " = ?" for k in fields)
-        conn.execute("UPDATE items SET " + sets + " WHERE id = ?", [*fields.values(), item_id])
+        if fields:
+            sets = ", ".join(k + " = ?" for k in fields)
+            conn.execute("UPDATE items SET " + sets + " WHERE id = ?", [*fields.values(), item_id])
+        if isinstance(custom, dict):
+            valid = {r["id"] for r in conn.execute("SELECT id FROM custom_fields")}
+            conn.execute("DELETE FROM item_custom WHERE item_id = ?", (item_id,))
+            for fid, val in custom.items():
+                try:
+                    fid_int = int(fid)
+                except (TypeError, ValueError):
+                    continue
+                value = text(val)[:500]
+                if fid_int in valid and value:
+                    conn.execute(
+                        "INSERT INTO item_custom (item_id, field_id, value) VALUES (?, ?, ?)",
+                        (item_id, fid_int, value),
+                    )
         conn.commit()
         row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    return jsonify(item_json(row))
+        extras = extras_json(conn, item_id)
+        custom_out = custom_values(conn, item_id)
+    return jsonify(item_json(row, extras, custom_out))
 
 
 @app.post("/api/items/<int:item_id>/images")
@@ -897,19 +1099,125 @@ def api_replace_item_images(item_id):
                 except OSError:
                     pass
         row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    return jsonify(item_json(row))
+        extras = extras_json(conn, item_id)
+    return jsonify(item_json(row, extras))
+
+
+@app.post("/api/items/<int:item_id>/extras")
+def api_add_extra_images(item_id):
+    """给一条记录追加多张附加照片，同时保存未裁剪的原片以便日后重新调整。"""
+    allowed = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
+    files = [f for f in request.files.getlist("images") if f and f.filename]
+    if not files:
+        return jsonify(error="未选择图片"), 400
+    sources = [f for f in request.files.getlist("sources") if f and f.filename]
+    for file in files + sources:
+        if Path(file.filename).suffix.lower() not in allowed:
+            return jsonify(error="仅支持 jpg/png/gif/webp/bmp 图片"), 400
+    with closing(get_db()) as conn:
+        row = conn.execute("SELECT name FROM items WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            return jsonify(error="记录不存在"), 404
+        existing = conn.execute(
+            "SELECT COUNT(*) FROM item_images WHERE item_id = ?", (item_id,)
+        ).fetchone()[0]
+        if existing + len(files) > 4:
+            return jsonify(
+                error="最多支持 5 张图片（含首图），还可添加 %d 张" % max(0, 4 - existing)
+            ), 400
+        base = re.sub(r'[\\/:*?"<>|\s]+', "_", row["name"])[:40] or "item"
+        for idx, file in enumerate(files):
+            ext = Path(file.filename).suffix.lower()
+            fn = "%04d_%s_附加_%s%s" % (item_id, base, uuid.uuid4().hex[:8], ext)
+            file.save(IMAGES_DIR / fn)
+            src_path = ""
+            if idx < len(sources):
+                sext = Path(sources[idx].filename).suffix.lower()
+                sfn = "%04d_%s_原片_%s%s" % (item_id, base, uuid.uuid4().hex[:8], sext)
+                sources[idx].save(IMAGES_DIR / sfn)
+                src_path = "images/" + sfn
+            conn.execute(
+                "INSERT INTO item_images (item_id, path, source) VALUES (?, ?, ?)",
+                (item_id, "images/" + fn, src_path),
+            )
+        conn.commit()
+        extra = extras_json(conn, item_id)
+    return jsonify({"extra": extra})
+
+
+@app.post("/api/items/<int:item_id>/extras/<int:image_id>/edit")
+def api_edit_extra_image(item_id, image_id):
+    """用重新裁剪的图替换附加照片，未裁剪的原片保留不动。"""
+    file = request.files.get("image")
+    if file is None or not file.filename:
+        return jsonify(error="未选择图片"), 400
+    ext = Path(file.filename).suffix.lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"):
+        return jsonify(error="仅支持 jpg/png/gif/webp/bmp 图片"), 400
+    with closing(get_db()) as conn:
+        row = conn.execute(
+            "SELECT i.name, e.path FROM item_images e JOIN items i ON i.id = e.item_id "
+            "WHERE e.id = ? AND e.item_id = ?", (image_id, item_id)
+        ).fetchone()
+        if row is None:
+            return jsonify(error="照片不存在"), 404
+        base = re.sub(r'[\\/:*?"<>|\s]+', "_", row["name"])[:40] or "item"
+        fn = "%04d_%s_附加_%s%s" % (item_id, base, uuid.uuid4().hex[:8], ext)
+        file.save(IMAGES_DIR / fn)
+        old = resolve_image_file(row["path"])
+        conn.execute("UPDATE item_images SET path = ? WHERE id = ?",
+                     ("images/" + fn, image_id))
+        conn.commit()
+        extra = extras_json(conn, item_id)
+    if old:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return jsonify({"extra": extra})
+
+
+@app.delete("/api/items/<int:item_id>/extras/<int:image_id>")
+def api_delete_extra_image(item_id, image_id):
+    with closing(get_db()) as conn:
+        row = conn.execute(
+            "SELECT path, source FROM item_images WHERE id = ? AND item_id = ?",
+            (image_id, item_id),
+        ).fetchone()
+        if row is None:
+            return jsonify(error="图片不存在"), 404
+        conn.execute("DELETE FROM item_images WHERE id = ?", (image_id,))
+        conn.commit()
+        extra = extras_json(conn, item_id)
+    for path in (row["path"], row["source"]):
+        fp = resolve_image_file(path)
+        if fp:
+            try:
+                fp.unlink()
+            except OSError:
+                pass
+    return jsonify({"extra": extra})
 
 
 def delete_items_permanently(where, params):
     """彻底删除记录：写零覆盖 + VACUUM 释放空间，并删除对应图片文件。"""
     with closing(get_db()) as conn:
         rows = conn.execute(
-            "SELECT image1, image2 FROM items WHERE " + where, params
+            "SELECT id, image1, image2 FROM items WHERE " + where, params
         ).fetchall()
         if not rows:
             return 0
         paths = {p for r in rows for p in (r["image1"], r["image2"]) if p}
+        ids = [r["id"] for r in rows]
+        marks = ",".join("?" * len(ids))
+        for r in conn.execute(
+            "SELECT path, source FROM item_images WHERE item_id IN (%s)" % marks, ids
+        ):
+            for p in (r["path"], r["source"]):
+                if p:
+                    paths.add(p)
         conn.execute("PRAGMA secure_delete=ON")
+        conn.execute("DELETE FROM item_images WHERE item_id IN (%s)" % marks, ids)
         cur = conn.execute("DELETE FROM items WHERE " + where, params)
         conn.commit()
         conn.execute("VACUUM")
@@ -936,7 +1244,11 @@ def api_create_item():
     if qty <= 0:
         return jsonify(error="数量必须大于 0"), 400
     files = [request.files.get("image1"), request.files.get("image2")]
-    for file in files:
+    extra_files = [f for f in request.files.getlist("extra_images") if f and f.filename]
+    extra_sources = [f for f in request.files.getlist("extra_sources") if f and f.filename]
+    if len(extra_files) > 4:
+        return jsonify(error="附加照片最多 4 张"), 400
+    for file in files + extra_files + extra_sources:
         if file is None or not file.filename:
             continue
         if Path(file.filename).suffix.lower() not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"):
@@ -961,6 +1273,18 @@ def api_create_item():
             saved[idx] = "images/" + fn
         conn.execute("UPDATE items SET image1 = ?, image2 = ? WHERE id = ?",
                      (saved[0], saved[1], item_id))
+        for idx, file in enumerate(extra_files):
+            ext = Path(file.filename).suffix.lower()
+            fn = "%04d_%s_附加_%s%s" % (item_id, base, uuid.uuid4().hex[:8], ext)
+            file.save(IMAGES_DIR / fn)
+            src_path = ""
+            if idx < len(extra_sources):
+                sext = Path(extra_sources[idx].filename).suffix.lower()
+                sfn = "%04d_%s_原片_%s%s" % (item_id, base, uuid.uuid4().hex[:8], sext)
+                extra_sources[idx].save(IMAGES_DIR / sfn)
+                src_path = "images/" + sfn
+            conn.execute("INSERT INTO item_images (item_id, path, source) VALUES (?, ?, ?)",
+                         (item_id, "images/" + fn, src_path))
         conn.commit()
         row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     return jsonify(item_json(row)), 201
@@ -1022,11 +1346,13 @@ def stage_preview(rows, filename, token):
             cur = conn.execute("""
                 INSERT INTO import_rows (token, row_no, name, qty, price, status, ip, category,
                                          attribute, role, entry_date, note, image1, image2,
-                                         stage1, stage2, dup)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                         stage1, stage2, stage_extra, custom, dup)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (token, r["row_no"], r["name"], r["qty"], r["price"], r["status"], r["ip"],
                   r["category"], r["attribute"], r["role"], r["entry_date"], r["note"],
-                  r["image1"], r["image2"], r["stage1"], r["stage2"], dup))
+                  r["image1"], r["image2"], r["stage1"], r["stage2"],
+                  json.dumps(r.get("stage_extra") or []),
+                  json.dumps(r.get("custom") or {}, ensure_ascii=False), dup))
             row_id = cur.lastrowid
             payload.append({
                 "id": row_id,
@@ -1043,8 +1369,10 @@ def stage_preview(rows, filename, token):
                 "note": r["note"],
                 "url1": ("/api/import/stage/%s/%s" % (token, r["stage1"])) if r["stage1"] else image_url(r["image1"]),
                 "url2": ("/api/import/stage/%s/%s" % (token, r["stage2"])) if r["stage2"] else image_url(r["image2"]),
+                "urlExtra": ["/api/import/stage/%s/%s" % (token, e) for e in (r.get("stage_extra") or [])],
                 "dup": bool(dup),
-                "has_image": bool(r["stage1"] or r["stage2"] or r["image1"] or r["image2"]),
+                "has_image": bool(r["stage1"] or r["stage2"] or r["image1"] or r["image2"]
+                                  or r.get("stage_extra")),
             })
         conn.commit()
 
@@ -1084,6 +1412,7 @@ def api_import_preview():
             for r in rows:
                 r["stage1"] = r["image1"] if r["image1"] and (batch_dir / Path(r["image1"])).is_file() else None
                 r["stage2"] = r["image2"] if r["image2"] and (batch_dir / Path(r["image2"])).is_file() else None
+                r["stage_extra"] = [e for e in r["extras"] if (batch_dir / Path(e)).is_file()]
         except Exception as exc:
             shutil.rmtree(batch_dir, ignore_errors=True)
             return jsonify(error="解析失败：%s" % exc), 400
@@ -1109,6 +1438,40 @@ def api_import_preview():
         return jsonify(error="未读取到任何数据行，请确认表格包含“谷子名称”列"), 400
 
     return jsonify(stage_preview(rows, file.filename, token))
+
+
+@app.post("/api/import/preview_url")
+def api_import_preview_url():
+    """从压缩包直链下载后再走压缩包导入流程。"""
+    data = request.get_json(silent=True) or {}
+    url = str(data.get("url") or "").strip()
+    if not url.lower().split("?")[0].endswith(".zip"):
+        return jsonify(error="链接错误"), 400
+
+    token = uuid.uuid4().hex
+    batch_dir = IMPORT_DIR / token
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    src = batch_dir / "source.zip"
+    try:
+        with urllib.request.urlopen(url, timeout=120) as resp, open(src, "wb") as fh:
+            shutil.copyfileobj(resp, fh)
+        rows = parse_zip_archive(src, batch_dir)
+        for r in rows:
+            r["stage1"] = r["image1"] if r["image1"] and (batch_dir / Path(r["image1"])).is_file() else None
+            r["stage2"] = r["image2"] if r["image2"] and (batch_dir / Path(r["image2"])).is_file() else None
+            r["stage_extra"] = [e for e in r["extras"] if (batch_dir / Path(e)).is_file()]
+    except Exception as exc:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        return jsonify(error="下载或解析失败：%s" % exc), 400
+    finally:
+        src.unlink(missing_ok=True)
+
+    if not rows:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        return jsonify(error="未读取到任何数据行，请确认表格包含“谷子名称”列"), 400
+
+    name = urllib.parse.unquote(url.split("?")[0].rstrip("/").rsplit("/", 1)[-1]) or "下载的压缩包.zip"
+    return jsonify(stage_preview(rows, name, token))
 
 
 @app.post("/api/import/rows")
@@ -1211,15 +1574,33 @@ def api_import_commit():
             return jsonify(error="所选行不存在"), 400
 
         inserted = 0
+        valid_fields = {r["id"] for r in conn.execute("SELECT id FROM custom_fields")}
         batch_no = conn.execute("SELECT IFNULL(MAX(batch_no), 0) + 1 FROM items").fetchone()[0]
         for r in rows:
             img1 = adopt_stage_image(token, r["stage1"]) or normalize_image_path(r["image1"])
             img2 = adopt_stage_image(token, r["stage2"]) or normalize_image_path(r["image2"])
-            conn.execute(INSERT_ITEM_SQL, (
+            cur = conn.execute(INSERT_ITEM_SQL, (
                 r["name"], r["qty"], r["price"], r["status"], r["ip"], r["category"],
                 r["attribute"], r["role"], r["entry_date"], r["note"], img1, img2,
                 batch_no,
             ))
+            for stage_name in json.loads(r["stage_extra"] or "[]"):
+                extra = adopt_stage_image(token, stage_name)
+                if extra:
+                    conn.execute(
+                        "INSERT INTO item_images (item_id, path) VALUES (?, ?)",
+                        (cur.lastrowid, extra),
+                    )
+            for fid, value in json.loads(r["custom"] or "{}").items():
+                try:
+                    fid_int = int(fid)
+                except (TypeError, ValueError):
+                    continue
+                if fid_int in valid_fields and text(value):
+                    conn.execute(
+                        "INSERT INTO item_custom (item_id, field_id, value) VALUES (?, ?, ?)",
+                        (cur.lastrowid, fid_int, text(value)),
+                    )
             inserted += 1
         conn.execute("DELETE FROM import_rows WHERE token = ?", (token,))
         conn.execute("DELETE FROM import_batches WHERE token = ?", (token,))
@@ -1251,10 +1632,53 @@ def embed_cell_image(ws, path, anchor):
     ws.add_image(img, anchor)
 
 
+def same_image_file(a, b):
+    """判断两个图片路径是否指向内容相同的文件（多图记录的兜底原图就是编辑图副本）。"""
+    fa, fb = resolve_image_file(a), resolve_image_file(b)
+    if fa is None or fb is None:
+        return False
+    try:
+        return filecmp.cmp(fa, fb, shallow=False)
+    except OSError:
+        return False
+
+
+def export_image_paths(row, extra_paths):
+    """单图记录导出原图 + 编辑图；多图记录只导出编辑图（第一张编辑图 + 附加照片）。"""
+    images = []
+    if row["image2"]:
+        if (row["image1"] and not extra_paths
+                and not same_image_file(row["image1"], row["image2"])):
+            images = [row["image1"], row["image2"]]
+        else:
+            images = [row["image2"]]
+    elif row["image1"]:
+        images = [row["image1"]]
+    images += list(extra_paths)
+    return images[:5]
+
+
 def create_export_zip():
     """打包导出数据与图片，返回临时 zip 路径（由调用方负责删除）。"""
     with closing(get_db()) as conn:
         rows = conn.execute("SELECT * FROM items ORDER BY batch_no DESC, id ASC").fetchall()
+        extra_map = {}
+        for er in conn.execute("SELECT item_id, path FROM item_images ORDER BY id"):
+            extra_map.setdefault(er["item_id"], []).append(er["path"])
+        fields = custom_fields_list(conn)
+        custom_map = {}
+        for cr in conn.execute("SELECT item_id, field_id, value FROM item_custom"):
+            custom_map.setdefault(cr["item_id"], {})[str(cr["field_id"])] = cr["value"]
+
+    exports = [(r, export_image_paths(r, extra_map.get(r["id"], []))) for r in rows]
+    max_images = max([2] + [len(imgs) for _, imgs in exports])
+
+    headers = ["谷子名称"]
+    for n in range(1, max_images + 1):
+        headers += ["图片 %d" % n, "图片路径 %d" % n]
+    headers += ["数量", "价格", "状态", "IP", "分类", "属性", "角色", "入库日期", "备注"]
+    headers += [f["name"] for f in fields]
+    note_col = len(headers) - len(fields)
 
     wb = Workbook()
     ws = wb.active
@@ -1262,37 +1686,44 @@ def create_export_zip():
     header_fill = PatternFill("solid", fgColor="FFE9A8")
     thin = Side(style="thin", color="D9D9D9")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
-    for i, h in enumerate(HEADERS, 1):
+    for i, h in enumerate(headers, 1):
         c = ws.cell(row=1, column=i, value=h)
         c.font = Font(bold=True)
         c.fill = header_fill
         c.alignment = Alignment(horizontal="center", vertical="center")
         c.border = border
     ws.row_dimensions[1].height = 24
-    widths = [28, 24, 38, 24, 38, 8, 12, 16, 16, 16, 12, 18, 12, 32]
+    widths = [28]
+    for _ in range(max_images):
+        widths += [24, 38]
+    widths += [8, 12, 16, 16, 16, 12, 18, 12, 32]
+    widths += [18] * len(fields)
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
-    for r_i, r in enumerate(rows, 2):
-        values = [r["name"], None, r["image1"], None, r["image2"], r["qty"], r["price"],
-                  r["status"], r["ip"], r["category"], r["attribute"], r["role"],
-                  r["entry_date"], r["note"]]
+    for r_i, (r, images) in enumerate(exports, 2):
+        values = [r["name"]]
+        for n in range(max_images):
+            values += [None, images[n] if n < len(images) else None]
+        values += [r["qty"], r["price"], r["status"], r["ip"], r["category"],
+                   r["attribute"], r["role"], r["entry_date"], r["note"]]
+        values += [custom_map.get(r["id"], {}).get(str(f["id"]), "") for f in fields]
         for c_i, v in enumerate(values, 1):
             cell = ws.cell(row=r_i, column=c_i, value=v)
-            cell.alignment = Alignment(vertical="center", wrap_text=(c_i in (1, 14)))
+            cell.alignment = Alignment(vertical="center",
+                                       wrap_text=(c_i == 1 or c_i == note_col))
             cell.border = border
-        for c_i in (3, 5):
-            p = values[c_i - 1]
-            if p:
-                cell = ws.cell(row=r_i, column=c_i)
-                cell.hyperlink = p
-                cell.font = Font(color="1F6FEB", underline="single")
-        embed_cell_image(ws, r["image1"], "B%d" % r_i)
-        embed_cell_image(ws, r["image2"], "D%d" % r_i)
+        for n, path in enumerate(images):
+            path_col = 3 + 2 * n
+            cell = ws.cell(row=r_i, column=path_col)
+            cell.hyperlink = path
+            cell.font = Font(color="1F6FEB", underline="single")
+            embed_cell_image(ws, path, "%s%d" % (get_column_letter(2 + 2 * n), r_i))
         ws.row_dimensions[r_i].height = 64
 
     ws.freeze_panes = "A2"
-    ws.auto_filter.ref = "A1:N%d" % max(2, len(rows) + 1)
+    ws.auto_filter.ref = "A1:%s%d" % (get_column_letter(len(headers)),
+                                      max(2, len(rows) + 1))
     out = io.BytesIO()
     wb.save(out)
     wb.close()
@@ -1305,9 +1736,9 @@ def create_export_zip():
     try:
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
             zf.writestr("谷獭社_谷子归档_%s.xlsx" % ts, out.getvalue())
-            for r in rows:
-                for key in ("image1", "image2"):
-                    fp = resolve_image_file(r[key])
+            for _, images in exports:
+                for path in images:
+                    fp = resolve_image_file(path)
                     if fp is None:
                         continue
                     arc = "images/" + fp.name

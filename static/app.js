@@ -79,12 +79,17 @@ document.addEventListener("DOMContentLoaded", () => {
   bindBackground();
   bindNewItem();
   bindDetailModal();
+  bindCustomFields();
   bindImport();
   initTagFields();
+  bindKeyboard();
+  bindHelp();
+  bindToTop();
   bindDesktopWindow();
   $("#exportBtn").addEventListener("click", exportArchive);
   loadMeta();
   loadItems();
+  loadCustomFields();
   loadBackgrounds();
   loadNodeThemes();
   loadThemeEffect();
@@ -100,9 +105,27 @@ function bindDesktopWindow() {
   $("#winControls").hidden = false;
   const api = window.pywebview.api;
   $("#winMin").addEventListener("click", () => { api.minimize().catch(() => {}); });
-  $("#winMax").addEventListener("click", () => { api.toggle_max().catch(() => {}); });
+  $("#winMax").addEventListener("click", () => {
+    api.toggle_max()
+      .then((maxed) => document.documentElement.classList.toggle("win-maxed", !!maxed))
+      .catch(() => {});
+  });
   $("#winClose").addEventListener("click", () => { api.close().catch(() => {}); });
   bindWindowDrag();
+  bindWindowResize();
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if ($(".modal-mask:not([hidden])")) return;
+    if (state.selecting) return;
+    api.toggle_fullscreen()
+      .then((fs) => document.documentElement.classList.toggle("win-maxed", !!fs))
+      .catch(() => {});
+  }, true);
+}
+
+function windowIsMaxed() {
+  return document.documentElement.classList.contains("win-maxed")
+    || window.outerWidth >= screen.availWidth;
 }
 
 function bindWindowDrag() {
@@ -110,7 +133,7 @@ function bindWindowDrag() {
   const api = window.pywebview.api;
   let drag = null;
   bar.addEventListener("mousedown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || windowIsMaxed()) return;
     if (event.target.closest("button, a, input, select, textarea")) return;
     drag = { sx: event.screenX, sy: event.screenY, wx: window.screenX, wy: window.screenY };
     event.preventDefault();
@@ -120,6 +143,92 @@ function bindWindowDrag() {
     api.move_to(drag.wx + event.screenX - drag.sx, drag.wy + event.screenY - drag.sy).catch(() => {});
   });
   window.addEventListener("mouseup", () => { drag = null; });
+}
+
+function bindWindowResize() {
+  const api = window.pywebview.api;
+  const MIN_W = 1024;
+  const MIN_H = 700;
+  const EDGE = 6;
+  let resizing = null;
+
+  const edgeAt = (x, y) => {
+    let edge = "";
+    if (y < EDGE) edge += "n";
+    else if (y > window.innerHeight - EDGE) edge += "s";
+    if (x < EDGE) edge += "w";
+    else if (x > window.innerWidth - EDGE) edge += "e";
+    return edge;
+  };
+
+  const cursorFor = (edge) => {
+    if (!edge) return "";
+    if (edge === "n" || edge === "s") return "ns-resize";
+    if (edge === "e" || edge === "w") return "ew-resize";
+    if (edge === "ne" || edge === "sw") return "nesw-resize";
+    return "nwse-resize";
+  };
+
+  document.addEventListener("mousemove", (e) => {
+    if (resizing || windowIsMaxed()) return;
+    document.body.style.cursor = cursorFor(edgeAt(e.clientX, e.clientY));
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || windowIsMaxed()) return;
+    if (e.target && e.target.closest && e.target.closest("button, a, input, select, textarea")) return;
+    const edge = edgeAt(e.clientX, e.clientY);
+    if (!edge) return;
+    e.preventDefault();
+    e.stopPropagation();
+    document.documentElement.style.setProperty("--win-cursor", cursorFor(edge));
+    document.documentElement.classList.add("win-resizing");
+    resizing = {
+      edge,
+      sx: e.screenX,
+      sy: e.screenY,
+      wx: window.screenX,
+      wy: window.screenY,
+      ww: window.outerWidth,
+      wh: window.outerHeight,
+    };
+  }, true);
+
+  window.addEventListener("mousemove", (e) => {
+    if (!resizing) return;
+    const dx = e.screenX - resizing.sx;
+    const dy = e.screenY - resizing.sy;
+    let nw = resizing.ww;
+    let nh = resizing.wh;
+    let nx = resizing.wx;
+    let ny = resizing.wy;
+    if (resizing.edge.indexOf("e") !== -1) nw = resizing.ww + dx;
+    if (resizing.edge.indexOf("s") !== -1) nh = resizing.wh + dy;
+    if (resizing.edge.indexOf("w") !== -1) {
+      nw = resizing.ww - dx;
+      nx = resizing.wx + dx;
+    }
+    if (resizing.edge.indexOf("n") !== -1) {
+      nh = resizing.wh - dy;
+      ny = resizing.wy + dy;
+    }
+    if (nw < MIN_W) {
+      if (resizing.edge.indexOf("w") !== -1) nx = resizing.wx + resizing.ww - MIN_W;
+      nw = MIN_W;
+    }
+    if (nh < MIN_H) {
+      if (resizing.edge.indexOf("n") !== -1) ny = resizing.wy + resizing.wh - MIN_H;
+      nh = MIN_H;
+    }
+    api.resize_to(nx, ny, nw, nh).catch(() => {});
+  });
+
+  window.addEventListener("mouseup", () => {
+    resizing = null;
+    document.body.style.cursor = "";
+    document.documentElement.classList.remove("win-resizing");
+    document.documentElement.style.removeProperty("--win-cursor");
+  });
 }
 
 window.addEventListener("pywebviewready", bindDesktopWindow);
@@ -359,18 +468,85 @@ function bindFilters() {
 }
 
 function bindPager() {
-  $("#prevPage").addEventListener("click", () => {
-    if (state.page <= 1) return;
-    state.page -= 1;
-    loadItems();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  $("#prevPage").addEventListener("click", () => goPageRelative(-1));
+  $("#nextPage").addEventListener("click", () => goPageRelative(1));
+}
+
+function goPageRelative(delta) {
+  const target = state.page + delta;
+  if (target < 1 || target > state.pages) return;
+  state.page = target;
+  loadItems();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+/* ---------- 键盘滚动与翻页 ---------- */
+
+function isEditableTarget(target) {
+  if (!target) return false;
+  if (target.isContentEditable) return true;
+  return ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+}
+
+function bindKeyboard() {
+  document.addEventListener("keydown", (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+    if ($(".modal-mask:not([hidden])")) return;
+    if (isEditableTarget(e.target)) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      window.scrollBy(0, 120);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      window.scrollBy(0, -120);
+    } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      if ($("#tab-library").hidden) return;
+      e.preventDefault();
+      goPageRelative(e.key === "ArrowRight" ? 1 : -1);
+    }
   });
-  $("#nextPage").addEventListener("click", () => {
-    if (state.page >= state.pages) return;
-    state.page += 1;
-    loadItems();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+/* ---------- 使用教程 ---------- */
+
+function bindHelp() {
+  const mask = $("#helpMask");
+  const toc = $("#helpToc");
+  const content = $("#helpContent");
+  const sections = $$(".help-section", content);
+
+  sections.forEach((section, index) => {
+    section.id = "help-sec-" + index;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = $("h3", section).textContent;
+    if (index === 0) btn.classList.add("active");
+    btn.addEventListener("click", () => {
+      content.scrollTo({ top: section.offsetTop, behavior: "smooth" });
+      $$("button", toc).forEach((b) => b.classList.toggle("active", b === btn));
+    });
+    toc.appendChild(btn);
   });
+
+  const closeHelp = () => { mask.hidden = true; };
+  $("#helpBtn").addEventListener("click", () => { mask.hidden = false; });
+  $("#closeHelp").addEventListener("click", closeHelp);
+  mask.addEventListener("click", (e) => {
+    if (e.target === mask) closeHelp();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !mask.hidden) closeHelp();
+  });
+}
+
+/* ---------- 回到顶部 ---------- */
+
+function bindToTop() {
+  const btn = $("#toTop");
+  const sync = () => { btn.hidden = window.scrollY < 400; };
+  window.addEventListener("scroll", sync, { passive: true });
+  btn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+  sync();
 }
 
 /* ---------- 数据加载 ---------- */
@@ -830,12 +1006,18 @@ let cropSourceUrl = "";
 let cropFresh = true;
 let cropTarget = "new";
 let detailOriginalFile = null;
+let newExtras = [];
+let extraQueue = [];
+let extraCropTarget = "detailExtra";
+let extraEditId = 0;
+let cropSourceFile = null;
 const cropState = { img: null, x: 0, y: 0, scale: 100, rotate: 0, drag: null };
 
 function openNewDialog() {
   $("#newForm").reset();
   $("#newQty").value = 1;
   refreshTagField("#newIp");
+  refreshTagField("#newCategory");
   refreshTagField("#newRole");
   resetNewImages();
   $("#newMask").hidden = false;
@@ -853,15 +1035,20 @@ function resetNewImages() {
     img.closest("figure").classList.add("no-img");
   });
   $("#newEdit2").disabled = true;
+  newExtras.forEach((x) => URL.revokeObjectURL(x.url));
+  newExtras = [];
+  renderNewExtras();
 }
 
 function closeNewDialog() {
   $("#newMask").hidden = true;
+  extraQueue = [];
 }
 
 function selectOriginal() {
   const file = $("#newFile1").files[0];
   if (!file) return;
+  cropTarget = "new";
   if (editedUrl) URL.revokeObjectURL(editedUrl);
   editedBlob = null;
   editedUrl = "";
@@ -880,8 +1067,9 @@ function selectOriginal() {
 
 function openCropEditor(file) {
   if (!file) return toast("请先选择原图", "error");
-  if (cropSourceUrl) URL.revokeObjectURL(cropSourceUrl);
-  cropSourceUrl = URL.createObjectURL(file);
+  $("#cropTitle").textContent = cropTarget === "new" ? "编辑图" : "调整照片";
+  if (cropSourceUrl && cropSourceUrl.startsWith("blob:")) URL.revokeObjectURL(cropSourceUrl);
+  cropSourceUrl = typeof file === "string" ? file : URL.createObjectURL(file);
   const img = new Image();
   img.onload = () => {
     cropState.img = img;
@@ -966,6 +1154,25 @@ function confirmCrop() {
       if (file) uploadDetailCrop(file, blob);
       return;
     }
+    if (cropTarget === "newExtra") {
+      $("#cropMask").hidden = true;
+      cropTarget = "new";
+      addNewExtra(blob, cropSourceFile);
+      openNextExtraCrop();
+      return;
+    }
+    if (cropTarget === "detailExtra") {
+      $("#cropMask").hidden = true;
+      cropTarget = "new";
+      uploadExtraBlob(blob, cropSourceFile).then(openNextExtraCrop);
+      return;
+    }
+    if (cropTarget === "detailExtraEdit") {
+      $("#cropMask").hidden = true;
+      cropTarget = "new";
+      uploadExtraEdit(extraEditId, blob);
+      return;
+    }
     if (editedUrl) URL.revokeObjectURL(editedUrl);
     editedBlob = blob;
     editedUrl = URL.createObjectURL(blob);
@@ -979,10 +1186,9 @@ function confirmCrop() {
 
 function closeCropEditor() {
   $("#cropMask").hidden = true;
-  if (cropTarget === "detail") {
-    cropTarget = "new";
-    detailOriginalFile = null;
-  }
+  extraQueue = [];
+  if (cropTarget === "detail") detailOriginalFile = null;
+  cropTarget = "new";
 }
 
 async function createItem() {
@@ -1007,6 +1213,10 @@ async function createItem() {
   form.append("note", $("#newNote").value.trim());
   if (file1) form.append("image1", file1);
   if (file2) form.append("image2", file2);
+  newExtras.forEach((x) => {
+    form.append("extra_images", new File([x.blob], "extra.png", { type: "image/png" }));
+    if (x.source) form.append("extra_sources", x.source);
+  });
   const btn = $("#saveNew");
   btn.disabled = true;
   try {
@@ -1026,7 +1236,22 @@ function bindNewItem() {
   $("#newItemBtn").addEventListener("click", openNewDialog);
   $("#newPick1").addEventListener("click", () => $("#newFile1").click());
   $("#newFile1").addEventListener("change", selectOriginal);
-  $("#newEdit2").addEventListener("click", () => openCropEditor($("#newFile1").files[0]));
+  $("#newExtraBtn").addEventListener("click", () => $("#newExtraInput").click());
+  $("#newExtraInput").addEventListener("change", (e) => selectNewExtraFiles(e.target));
+  $("#newExtraList").addEventListener("click", (e) => {
+    const btn = e.target.closest(".extra-del");
+    if (!btn) return;
+    const i = Number(btn.dataset.i);
+    if (Number.isInteger(i) && newExtras[i]) {
+      URL.revokeObjectURL(newExtras[i].url);
+      newExtras.splice(i, 1);
+      renderNewExtras();
+    }
+  });
+  $("#newEdit2").addEventListener("click", () => {
+    cropTarget = "new";
+    openCropEditor($("#newFile1").files[0]);
+  });
   $("#saveNew").addEventListener("click", createItem);
   $("#closeNew").addEventListener("click", closeNewDialog);
   $("#cancelNew").addEventListener("click", closeNewDialog);
@@ -1419,6 +1644,138 @@ function bindDetailModal() {
   });
   $("#replaceImg1").addEventListener("click", () => $("#imgFile1").click());
   $("#imgFile1").addEventListener("change", (e) => selectDetailOriginal(e.target));
+  $("#addExtraBtn").addEventListener("click", () => $("#extraFileInput").click());
+  $("#extraFileInput").addEventListener("change", (e) => uploadExtraImages(e.target));
+  $("#extraList").addEventListener("click", (e) => {
+    const del = e.target.closest(".extra-del");
+    if (del) {
+      deleteExtraImage(Number(del.dataset.id));
+      return;
+    }
+    const edit = e.target.closest(".extra-edit");
+    if (edit) {
+      editExtraImage(Number(edit.dataset.id));
+      return;
+    }
+    const img = e.target.closest("img");
+    if (img) window.open(img.src, "_blank");
+  });
+}
+
+function renderExtraImages(list) {
+  $("#extraList").innerHTML = list.map((img) =>
+    '<div class="extra-item"><img src="' + img.url + '" alt="附加照片">' +
+    '<button class="icon-btn extra-edit" type="button" data-id="' + img.id + '" title="重新调整这张照片">✎</button>' +
+    '<button class="icon-btn extra-del" type="button" data-id="' + img.id + '" title="删除这张照片">×</button></div>'
+  ).join("");
+}
+
+function uploadExtraImages(input) {
+  const files = Array.from(input.files || []);
+  input.value = "";
+  if (!files.length || !currentItem) return;
+  const remain = 4 - ((currentItem.extra || []).length);
+  if (files.length > remain) {
+    toast(remain > 0
+      ? "最多支持 5 张图片，还能添加 " + remain + " 张"
+      : "最多支持 5 张图片（含首图）", "error");
+    return;
+  }
+  extraQueue = files.map((f) => ({ file: f, source: f }));
+  extraCropTarget = "detailExtra";
+  openNextExtraCrop();
+}
+
+async function uploadExtraBlob(blob, source) {
+  if (!currentItem) return;
+  const fd = new FormData();
+  fd.append("images", new File([blob], "extra.png", { type: "image/png" }));
+  if (source) fd.append("sources", source);
+  try {
+    const data = await api("/api/items/" + currentItem.id + "/extras", { method: "POST", body: fd });
+    currentItem.extra = data.extra;
+    renderExtraImages(data.extra);
+    toast("已添加 1 张照片");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function uploadExtraEdit(id, blob) {
+  if (!currentItem || !id) return;
+  const fd = new FormData();
+  fd.append("image", new File([blob], "extra.png", { type: "image/png" }));
+  try {
+    const data = await api("/api/items/" + currentItem.id + "/extras/" + id + "/edit", {
+      method: "POST",
+      body: fd,
+    });
+    currentItem.extra = data.extra;
+    renderExtraImages(data.extra);
+    toast("照片已更新");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+function editExtraImage(id) {
+  const img = (currentItem && currentItem.extra || []).find((x) => x.id === id);
+  if (!img) return;
+  extraEditId = id;
+  cropTarget = "detailExtraEdit";
+  cropFresh = true;
+  openCropEditor(img.source || img.url);
+}
+
+/* ---------- 附加照片裁剪队列 ---------- */
+
+function openNextExtraCrop() {
+  const next = extraQueue.shift();
+  if (!next) return;
+  cropSourceFile = next.source;
+  cropTarget = extraCropTarget;
+  cropFresh = true;
+  openCropEditor(next.file);
+}
+
+function selectNewExtraFiles(input) {
+  const files = Array.from(input.files || []);
+  input.value = "";
+  if (!files.length) return;
+  const remain = 4 - newExtras.length;
+  if (files.length > remain) {
+    toast(remain > 0
+      ? "附加照片最多 4 张，还能添加 " + remain + " 张"
+      : "附加照片最多 4 张", "error");
+    return;
+  }
+  extraQueue = files.map((f) => ({ file: f, source: f }));
+  extraCropTarget = "newExtra";
+  openNextExtraCrop();
+}
+
+function addNewExtra(blob, source) {
+  newExtras.push({ blob, source, url: URL.createObjectURL(blob) });
+  renderNewExtras();
+}
+
+function renderNewExtras() {
+  $("#newExtraList").innerHTML = newExtras.map((x, i) =>
+    '<div class="extra-item"><img src="' + x.url + '" alt="附加照片">' +
+    '<button class="icon-btn extra-del" type="button" data-i="' + i + '" title="删除这张照片">×</button></div>'
+  ).join("");
+  $("#newExtraBtn").disabled = newExtras.length >= 4;
+}
+
+async function deleteExtraImage(imageId) {
+  if (!currentItem) return;
+  try {
+    const data = await api("/api/items/" + currentItem.id + "/extras/" + imageId, { method: "DELETE" });
+    currentItem.extra = data.extra;
+    renderExtraImages(data.extra);
+  } catch (e) {
+    toast(e.message, "error");
+  }
 }
 
 function selectDetailOriginal(input) {
@@ -1466,11 +1823,14 @@ function openDetail(item) {
   $("#fIp").value = item.ip;
   refreshTagField("#fIp");
   $("#fCategory").value = item.category;
+  refreshTagField("#fCategory");
   $("#fAttribute").value = item.attribute;
   $("#fRole").value = item.role;
   refreshTagField("#fRole");
   $("#fNote").value = item.note;
   fillStatusSelect(item.status);
+  renderExtraImages(item.extra || []);
+  renderCustomFields(item.custom || {});
   $("#detailMask").hidden = false;
   document.body.style.overflow = "hidden";
 }
@@ -1515,6 +1875,7 @@ async function saveItem() {
     role: $("#fRole").value.trim(),
     entry_date: $("#fDate").value,
     note: $("#fNote").value.trim(),
+    custom: collectCustomValues(),
   };
   if (!payload.name) { toast("谷子名称不能为空", "error"); return; }
   const btn = $("#saveBtn");
@@ -1547,6 +1908,211 @@ async function deleteItem(item) {
   }
 }
 
+/* ---------- 自定义字段 ---------- */
+
+let customFields = [];
+let choiceMenu = null;
+
+async function loadCustomFields() {
+  try {
+    const data = await api("/api/custom_fields");
+    customFields = data.fields || [];
+  } catch (_) {
+    customFields = [];
+  }
+  renderCustomFields(currentItem ? currentItem.custom : {});
+}
+
+function renderCustomFields(values) {
+  const box = $("#customFieldList");
+  if (!box) return;
+  if (!customFields.length) {
+    box.innerHTML = '<p class="cf-empty">还没有自定义字段，点击「设置字段」添加（最多 3 个）</p>';
+    return;
+  }
+  box.innerHTML = customFields.map((f) => {
+    const val = (values && values[String(f.id)]) || "";
+    if (f.type === "text") {
+      return '<div class="field"><label>' + escapeHtml(f.name) + '</label>' +
+        '<input class="cf-input" data-fid="' + f.id + '" value="' + escapeHtml(val) + '"></div>';
+    }
+    return '<div class="field"><label>' + escapeHtml(f.name) + '</label>' +
+      '<button class="cf-choice" type="button" data-fid="' + f.id + '"' +
+      ' data-value="' + escapeHtml(val) + '">' +
+      (val ? escapeHtml(val) : '<span class="cf-placeholder">点击选择</span>') + '</button></div>';
+  }).join("");
+}
+
+function collectCustomValues() {
+  const out = {};
+  $$("#customFieldList [data-fid]").forEach((el) => {
+    const value = el.classList.contains("cf-choice")
+      ? (el.dataset.value || "")
+      : el.value.trim();
+    if (value) out[el.dataset.fid] = value;
+  });
+  return out;
+}
+
+function closeChoiceMenu() {
+  if (choiceMenu) {
+    choiceMenu.remove();
+    choiceMenu = null;
+  }
+}
+
+function openChoiceMenu(anchor, options, multi) {
+  closeChoiceMenu();
+  const menu = document.createElement("div");
+  menu.className = "status-menu";
+  menu.style.position = "fixed";
+  menu.style.zIndex = "60";
+  const chosen = new Set(
+    multi
+      ? (anchor.dataset.value || "").split("、").filter(Boolean)
+      : [anchor.dataset.value || ""].filter(Boolean)
+  );
+  menu.innerHTML = options.map((o) =>
+    '<div class="status-option' + (chosen.has(o) ? " active" : "") + '" data-v="' + escapeHtml(o) + '">' +
+    (multi ? '<span class="cf-check">' + (chosen.has(o) ? "✓" : "") + "</span>" : "") +
+    escapeHtml(o) + "</div>").join("");
+  const rect = anchor.getBoundingClientRect();
+  menu.style.left = rect.left + "px";
+  menu.style.minWidth = rect.width + "px";
+  menu.style.top = (rect.bottom + 4) + "px";
+  document.body.appendChild(menu);
+  choiceMenu = menu;
+  menu.addEventListener("click", (e) => {
+    const opt = e.target.closest(".status-option");
+    if (!opt) return;
+    const v = opt.dataset.v;
+    if (multi) {
+      if (chosen.has(v)) chosen.delete(v);
+      else chosen.add(v);
+      opt.classList.toggle("active");
+      const check = opt.querySelector(".cf-check");
+      if (check) check.textContent = chosen.has(v) ? "✓" : "";
+    } else {
+      anchor.dataset.value = v;
+      anchor.textContent = v;
+      closeChoiceMenu();
+    }
+  });
+  setTimeout(() => {
+    const handler = (ev) => {
+      if (menu.contains(ev.target)) return;
+      document.removeEventListener("mousedown", handler);
+      if (multi && choiceMenu === menu) {
+        const out = [...chosen].join("、");
+        anchor.dataset.value = out;
+        anchor.innerHTML = out || '<span class="cf-placeholder">点击选择</span>';
+      }
+      closeChoiceMenu();
+    };
+    document.addEventListener("mousedown", handler);
+  }, 0);
+}
+
+function cfRowHtml(f) {
+  const id = f && f.id ? f.id : "";
+  const name = f ? f.name : "";
+  const type = f ? f.type : "text";
+  const opts = f ? (f.options || []).join("、") : "";
+  return '<div class="cf-row" data-id="' + id + '">' +
+    '<input class="cf-name" placeholder="字段名称" value="' + escapeHtml(name) + '">' +
+    '<select class="cf-type">' +
+    '<option value="text"' + (type === "text" ? " selected" : "") + '>填空</option>' +
+    '<option value="single"' + (type === "single" ? " selected" : "") + '>单选</option>' +
+    '<option value="multi"' + (type === "multi" ? " selected" : "") + '>多选</option>' +
+    '</select>' +
+    '<input class="cf-options" placeholder="选项，用「、」分隔" value="' + escapeHtml(opts) + '"' +
+    (type === "text" ? " disabled" : "") + '>' +
+    '<button class="icon-btn cf-del" type="button" title="删除字段">×</button>' +
+    '</div>';
+}
+
+function renderCfRows(fields) {
+  $("#cfRows").innerHTML = fields.map(cfRowHtml).join("");
+  $("#cfAddRow").disabled = fields.length >= 3;
+}
+
+function openCfDialog() {
+  renderCfRows(customFields);
+  $("#cfMask").hidden = false;
+}
+
+async function saveCfDialog() {
+  const fields = [];
+  $$("#cfRows .cf-row").forEach((row) => {
+    const name = row.querySelector(".cf-name").value.trim();
+    if (!name) return;
+    fields.push({
+      id: row.dataset.id || null,
+      name,
+      type: row.querySelector(".cf-type").value,
+      options: row.querySelector(".cf-options").value,
+    });
+  });
+  if (!fields.length) {
+    toast("请至少填写一个字段名称", "error");
+    return;
+  }
+  const btn = $("#cfSave");
+  btn.disabled = true;
+  try {
+    const data = await api("/api/custom_fields", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields }),
+    });
+    customFields = data.fields || [];
+    $("#cfMask").hidden = true;
+    renderCustomFields(currentItem ? currentItem.custom : {});
+    toast("字段已保存");
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function bindCustomFields() {
+  $("#cfSetupBtn").addEventListener("click", openCfDialog);
+  $("#cfClose").addEventListener("click", () => { $("#cfMask").hidden = true; });
+  $("#cfCancel").addEventListener("click", () => { $("#cfMask").hidden = true; });
+  $("#cfAddRow").addEventListener("click", () => {
+    const count = $$("#cfRows .cf-row").length;
+    if (count >= 3) return;
+    $("#cfRows").insertAdjacentHTML("beforeend", cfRowHtml(null));
+    $("#cfAddRow").disabled = count + 1 >= 3;
+  });
+  $("#cfRows").addEventListener("click", (e) => {
+    const del = e.target.closest(".cf-del");
+    if (!del) return;
+    del.closest(".cf-row").remove();
+    $("#cfAddRow").disabled = $$("#cfRows .cf-row").length >= 3;
+  });
+  $("#cfRows").addEventListener("change", (e) => {
+    if (!e.target.classList.contains("cf-type")) return;
+    const opt = e.target.closest(".cf-row").querySelector(".cf-options");
+    opt.disabled = e.target.value === "text";
+  });
+  $("#cfSave").addEventListener("click", saveCfDialog);
+  $("#customFieldList").addEventListener("click", (e) => {
+    const btn = e.target.closest(".cf-choice");
+    if (!btn) return;
+    const field = customFields.find((f) => String(f.id) === btn.dataset.fid);
+    if (!field) return;
+    if (!(field.options || []).length) {
+      toast("这个字段还没有选项，请先在「设置字段」里填写", "error");
+      return;
+    }
+    openChoiceMenu(btn, field.options, field.type === "multi");
+  });
+  window.addEventListener("scroll", closeChoiceMenu, true);
+  window.addEventListener("resize", closeChoiceMenu);
+}
+
 /* ---------- 导入 ---------- */
 
 function bindImport() {
@@ -1568,7 +2134,46 @@ function bindImport() {
     if (f) handleFile(f);
   });
   $("#templateBtn").addEventListener("click", saveTemplate);
+  $("#zipUrlBtn").addEventListener("click", importFromUrl);
+  $("#shopLink").addEventListener("click", openShopLink);
   bindEntryTable();
+}
+
+async function openShopLink(e) {
+  e.preventDefault();
+  const url = $("#shopLink").href;
+  const bridge = window.pywebview && window.pywebview.api;
+  if (bridge && bridge.open_url) {
+    bridge.open_url(url).catch(() => {});
+    return;
+  }
+  window.open(url, "_blank");
+}
+
+async function importFromUrl() {
+  const url = $("#zipUrlInput").value.trim();
+  if (!url.toLowerCase().split("?")[0].endsWith(".zip")) {
+    toast("链接错误", "error");
+    return;
+  }
+  const btn = $("#zipUrlBtn");
+  btn.disabled = true;
+  $("#previewWrap").hidden = true;
+  setImportStatus("正在下载并解析压缩包，请稍候…");
+  try {
+    const data = await api("/api/import/preview_url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    state.preview = data;
+    renderPreview(data);
+    setImportStatus("");
+  } catch (e) {
+    setImportStatus(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 const ENTRY_FIELDS = ["name", "qty", "price", "status", "ip", "category", "attribute", "role", "entry_date", "note"];
@@ -1586,6 +2191,17 @@ function bindEntryTable() {
     for (let i = 0; i < 5; i += 1) addEntryRow();
   });
   $("#submitEntryRows").addEventListener("click", submitEntryRows);
+  body.addEventListener("paste", handleEntryPaste);
+  body.addEventListener("focusout", handleEntryBlur);
+  body.addEventListener("keydown", handleEntryTab);
+  body.addEventListener("keydown", handleEntryStatus);
+  body.addEventListener("focusout", (e) => {
+    if (e.target.closest && e.target.closest('input[data-field="status"]')) closeStatusMenu();
+  });
+  body.addEventListener("click", (e) => {
+    const input = e.target.closest('input[data-field="status"]');
+    if (input) openStatusMenu(input);
+  });
   body.addEventListener("click", (e) => {
     const btn = e.target.closest(".entry-del");
     if (!btn) return;
@@ -1594,18 +2210,121 @@ function bindEntryTable() {
   });
 }
 
+function entryCellInput(td) {
+  if (!td) return null;
+  return td.querySelector(".tag-compose") || td.querySelector("input");
+}
+
+let statusMenuEl = null;
+let statusMenuInput = null;
+let statusMenuIndex = 0;
+
+function ensureStatusMenu() {
+  if (statusMenuEl) return statusMenuEl;
+  statusMenuEl = document.createElement("div");
+  statusMenuEl.className = "status-menu";
+  statusMenuEl.hidden = true;
+  statusMenuEl.addEventListener("mousedown", (e) => {
+    const option = e.target.closest(".status-option");
+    if (!option) return;
+    e.preventDefault();
+    pickStatusOption(option.dataset.value);
+  });
+  document.body.appendChild(statusMenuEl);
+  return statusMenuEl;
+}
+
+function highlightStatusOption(index) {
+  const items = statusMenuEl.querySelectorAll(".status-option");
+  if (!items.length) return;
+  statusMenuIndex = (index + items.length) % items.length;
+  items.forEach((el, i) => el.classList.toggle("active", i === statusMenuIndex));
+  items[statusMenuIndex].scrollIntoView({ block: "nearest" });
+}
+
+function openStatusMenu(input) {
+  const menu = ensureStatusMenu();
+  statusMenuInput = input;
+  menu.innerHTML = STATUS_OPTIONS.map((value) =>
+    '<div class="status-option" data-value="' + escapeHtml(value) + '">' + escapeHtml(value) + "</div>").join("");
+  highlightStatusOption(Math.max(0, STATUS_OPTIONS.indexOf(input.value)));
+  menu.hidden = false;
+  const rect = input.getBoundingClientRect();
+  menu.style.minWidth = Math.max(Math.round(rect.width), 120) + "px";
+  menu.style.left = Math.round(rect.left) + "px";
+  menu.style.top = Math.round(rect.bottom + 6) + "px";
+  const height = menu.offsetHeight;
+  if (rect.bottom + 6 + height > window.innerHeight) {
+    menu.style.top = Math.round(Math.max(8, rect.top - 6 - height)) + "px";
+  }
+}
+
+function closeStatusMenu() {
+  if (!statusMenuEl || statusMenuEl.hidden) return;
+  statusMenuEl.hidden = true;
+  statusMenuInput = null;
+}
+
+function pickStatusOption(value) {
+  if (!statusMenuInput) return;
+  statusMenuInput.value = value;
+  closeStatusMenu();
+  statusMenuInput.focus();
+}
+
+function handleEntryStatus(e) {
+  const input = e.target.closest('input[data-field="status"]');
+  if (!input) return;
+  const opened = statusMenuEl && !statusMenuEl.hidden && statusMenuInput === input;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    if (opened) pickStatusOption(STATUS_OPTIONS[statusMenuIndex]);
+    else openStatusMenu(input);
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (!opened) openStatusMenu(input);
+    else highlightStatusOption(statusMenuIndex + (e.key === "ArrowDown" ? 1 : -1));
+  } else if (e.key === "Escape" && opened) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeStatusMenu();
+  }
+}
+
+document.addEventListener("mousedown", (e) => {
+  if (!statusMenuEl || statusMenuEl.hidden) return;
+  if (e.target.closest(".status-menu") || e.target === statusMenuInput) return;
+  closeStatusMenu();
+});
+window.addEventListener("resize", closeStatusMenu);
+window.addEventListener("scroll", closeStatusMenu, true);
+
+function handleEntryTab(e) {
+  if (e.key !== "Tab" || e.shiftKey) return;
+  const input = e.target.closest("input");
+  if (!input) return;
+  const tr = input.closest("tr");
+  if (!tr) return;
+  const cells = Array.from(tr.children).filter((td) => !td.querySelector(".entry-del"));
+  const index = cells.indexOf(input.closest("td"));
+  if (index < 0) return;
+  let next = null;
+  for (let i = index + 1; i < cells.length && !next; i += 1) next = entryCellInput(cells[i]);
+  if (!next) next = tr.nextElementSibling ? entryCellInput(tr.nextElementSibling.children[0]) : null;
+  if (!next) return;
+  e.preventDefault();
+  next.focus();
+}
+
 function addEntryRow() {
   const tr = document.createElement("tr");
   tr.innerHTML =
     '<td><input data-field="name" placeholder="必填"></td>' +
     '<td><input data-field="qty" type="number" min="0" step="1" placeholder="1"></td>' +
     '<td><input data-field="price" type="number" min="0" step="0.01" placeholder="0.00"></td>' +
-    '<td><select data-field="status">' +
-      '<option value="">未设置</option>' +
-      STATUS_OPTIONS.map((s) => '<option value="' + s + '">' + s + "</option>").join("") +
-    "</select></td>" +
+    '<td><input data-field="status" placeholder="囤货中 / 部分已出 / 已卖出"></td>' +
     '<td><div class="tag-field tag-field-sm"><div class="tag-list"></div><input class="tag-compose" placeholder="、或回车"><input class="tag-store" data-field="ip"></div></td>' +
-    '<td><input data-field="category" placeholder="吧唧 / 立牌"></td>' +
+    '<td><div class="tag-field tag-field-sm"><div class="tag-list"></div><input class="tag-compose" placeholder="、或回车"><input class="tag-store" data-field="category"></div></td>' +
     '<td><input data-field="attribute" placeholder="官方 / 同人"></td>' +
     '<td><div class="tag-field tag-field-sm"><div class="tag-list"></div><input class="tag-compose" placeholder="、或回车"><input class="tag-store" data-field="role"></div></td>' +
     '<td><input data-field="entry_date" placeholder="2026-01-01"></td>' +
@@ -1617,30 +2336,146 @@ function addEntryRow() {
 }
 
 function collectEntryRows() {
-  let missing = 0;
   const rows = [];
-  $$("#entryBody tr").forEach((tr, index) => {
-    const data = {};
-    ENTRY_FIELDS.forEach((field) => {
-      const el = tr.querySelector('[data-field="' + field + '"]');
-      data[field] = el ? el.value.trim() : "";
-    });
-    if (!ENTRY_FIELDS.some((field) => data[field])) return;
-    if (!data.name) {
-      if (!missing) missing = index + 1;
-      return;
-    }
-    rows.push(data);
+  $$("#entryBody tr").forEach((tr) => {
+    const data = readEntryRow(tr);
+    if (ENTRY_FIELDS.some((field) => data[field])) rows.push(data);
   });
-  return { rows, missing };
+  return rows;
+}
+
+function readEntryRow(tr) {
+  const data = {};
+  ENTRY_FIELDS.forEach((field) => {
+    const el = tr.querySelector('[data-field="' + field + '"]');
+    data[field] = el ? el.value.trim() : "";
+  });
+  return data;
+}
+
+const ENTRY_LABELS = {
+  name: "谷子名称",
+  qty: "数量",
+  price: "价格",
+  status: "状态",
+  entry_date: "入库日期",
+};
+
+function isValidNumber(value) {
+  return /^\d+(\.\d+)?$/.test(value.replace(/,/g, ""));
+}
+
+function normalizeEntryDate(value) {
+  const m = String(value).trim().match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (!m) return "";
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return "";
+  return m[1] + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+}
+
+function markEntryInvalid(tr, field) {
+  const td = tr.children[ENTRY_FIELDS.indexOf(field)];
+  if (!td) return;
+  const el = td.querySelector(".tag-field") || td.querySelector("input, select");
+  if (el) el.classList.add("cell-invalid");
+}
+
+function clearEntryInvalid(tr) {
+  tr.querySelectorAll(".cell-invalid").forEach((el) => el.classList.remove("cell-invalid"));
+}
+
+function validateEntryTable() {
+  const issues = [];
+  $$("#entryBody tr").forEach((tr, index) => {
+    clearEntryInvalid(tr);
+    const data = readEntryRow(tr);
+    if (!ENTRY_FIELDS.some((field) => data[field])) return;
+    const add = (field, message) => {
+      markEntryInvalid(tr, field);
+      issues.push({ row: index + 1, field, message });
+    };
+    if (!data.name) add("name", "谷子名称必填");
+    if (data.qty && !/^\d+$/.test(data.qty.replace(/,/g, ""))) add("qty", "数量需为非负整数");
+    if (data.price && !isValidNumber(data.price)) add("price", "价格需为非负数字");
+    if (data.status && STATUS_OPTIONS.indexOf(data.status) === -1) {
+      add("status", "状态只能是囤货中 / 部分已出 / 已卖出");
+    }
+    if (data.entry_date && !normalizeEntryDate(data.entry_date)) add("entry_date", "入库日期格式应为 2026-01-01");
+  });
+  return issues;
+}
+
+function setEntryCell(tr, field, value) {
+  const td = tr.children[ENTRY_FIELDS.indexOf(field)];
+  if (!td) return;
+  const store = td.querySelector(".tag-store");
+  if (store) {
+    const parts = String(value).split(/[、,，;；]/).map((s) => s.trim()).filter(Boolean);
+    store.value = parts.join("、");
+    refreshTagField(store);
+    return;
+  }
+  const el = td.querySelector("input, select");
+  if (el) el.value = String(value).trim();
+}
+
+function handleEntryPaste(e) {
+  const target = e.target.closest("input, select");
+  if (!target) return;
+  const text = (e.clipboardData || window.clipboardData).getData("text");
+  if (!text || !/[\t\n]/.test(text)) return;
+  e.preventDefault();
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  if (!lines.length) return;
+  const grid = lines.map((line) => line.split("\t"));
+  const first = (grid[0][0] || "").trim();
+  if (first === "谷子名称" || first === "名称") grid.shift();
+  if (!grid.length) return;
+
+  const body = $("#entryBody");
+  const sourceTr = target.closest("tr");
+  const sourceTd = target.closest("td");
+  const startRow = Array.prototype.indexOf.call(body.children, sourceTr);
+  const startCol = Array.prototype.indexOf.call(sourceTr.children, sourceTd);
+  if (startRow < 0 || startCol < 0) return;
+
+  grid.forEach((cells, r) => {
+    while (body.children.length <= startRow + r) addEntryRow();
+    const tr = body.children[startRow + r];
+    cells.forEach((value, c) => {
+      const col = startCol + c;
+      if (col >= ENTRY_FIELDS.length) return;
+      setEntryCell(tr, ENTRY_FIELDS[col], value);
+    });
+  });
+  validateEntryTable();
+}
+
+function handleEntryBlur(e) {
+  const target = e.target.closest("input, select");
+  if (!target) return;
+  const tr = target.closest("tr");
+  if (!tr) return;
+  const dateEl = tr.querySelector('[data-field="entry_date"]');
+  if (dateEl) {
+    const iso = normalizeEntryDate(dateEl.value);
+    if (iso) dateEl.value = iso;
+  }
+  validateEntryTable();
 }
 
 async function submitEntryRows() {
-  const { rows, missing } = collectEntryRows();
-  if (missing) {
-    toast("表格第 " + missing + " 行缺少谷子名称", "error");
+  const issues = validateEntryTable();
+  if (issues.length) {
+    const first = issues[0];
+    toast("第 " + first.row + " 行" + ENTRY_LABELS[first.field] + "：" + first.message, "error");
     return;
   }
+  const rows = collectEntryRows();
   if (!rows.length) {
     toast("请先填写至少一行", "error");
     return;
@@ -1790,6 +2625,7 @@ function renderPreview(data) {
     const thumbs = [];
     if (row.url1) thumbs.push('<div class="thumb"><img src="' + row.url1 + '" alt="" loading="lazy"></div>');
     if (row.url2) thumbs.push('<div class="thumb"><img src="' + row.url2 + '" alt="" loading="lazy"></div>');
+    (row.urlExtra || []).forEach((u) => thumbs.push('<div class="thumb"><img src="' + u + '" alt="" loading="lazy"></div>'));
     if (!thumbs.length) thumbs.push('<div class="thumb"><span class="noimg">无图</span></div>');
     return '<tr class="' + (row.dup ? "dup" : "") + '">' +
       '<td><input type="checkbox" data-id="' + row.id + '"' + (row.dup ? "" : " checked") + "></td>" +
